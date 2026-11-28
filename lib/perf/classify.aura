@@ -52,22 +52,13 @@
             (loop (cdr xs))))))
 
 ; The hottest row that is not a libc/library comparison function: the
-; user-code candidate for the edit site. When the frame inlined others
-; (main inlined add inlined find), the deepest inlined name is the real
-; site; the source line belongs to it.
+; user-code candidate for the edit site. The symbolizer already names
+; the function a sample really ran in (the leaf of the call-graph
+; chain), so the row's symbol is the site; nothing here re-derives it.
 (define (perf:hottest-user rows)
   (let loop ((xs rows) (best #f) (best-pct -1))
     (if (null? xs)
-        (if (hash? best)
-            (let ((inl (hash-ref best "inlined_into" '())))
-              (if (pair? inl)
-                  (let ((deep (let last ((ys inl) (acc (car inl)))
-                                (if (null? ys) acc (last (cdr ys) (car ys))))))
-                    (hash-set! best "symbol" deep)
-                    (hash-set! best "symbol_short" deep)
-                    best)
-                  best))
-            best)
+        best
         (let* ((r (car xs))
                (s (perf:row-sym r))
                (dso (hash-ref r "dso" ""))

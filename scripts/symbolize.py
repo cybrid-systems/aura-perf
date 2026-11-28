@@ -49,8 +49,15 @@ def report_rows(perf, data):
 
 
 def callers_of(perf, data):
-    """symbol -> {callers: [names], inlined: [names]} from the call-graph
-    report. Hex addresses are kept as addresses, not named."""
+    """symbol -> {chain: [(name, inlined)]} from the call-graph report.
+
+    The graph prints the frames of one sample from the outer function
+    down to the function the sample is really in. The LAST frame is
+    the sampled one: for a sample inside an inlined find(), the chain
+    is main -> add (inlined) -> find (inlined), and find is what ran.
+    perf's own symbol column names the outer frame (main), so the leaf
+    is the symbol that belongs in the row.
+    """
     rc, out = run([perf, "report", "--stdio", "-i", data, "--no-children",
                    "--sort", "symbol", "--percent-limit", "0.5",
                    "-g", "graph,0.3,caller"])
@@ -62,7 +69,7 @@ def callers_of(perf, data):
         m = re.match(r"\s*([0-9.]+)%\s+\[[^\]]+\]\s+(\S+)", line)
         if m:
             cur = m.group(2)
-            res.setdefault(cur, {"callers": [], "inlined": []})
+            res.setdefault(cur, {"chain": []})
             continue
         if cur is None:
             continue
@@ -73,11 +80,9 @@ def callers_of(perf, data):
             name, rest = fm.group(1), fm.group(2)
             if name.startswith("0x") or name.startswith("|") or name.startswith("---"):
                 continue
-            if "(inlined)" in rest:
-                if name not in res[cur]["inlined"]:
-                    res[cur]["inlined"].append(name)
-            elif name != cur and name not in res[cur]["callers"]:
-                res[cur]["callers"].append(name)
+            chain = res[cur]["chain"]
+            if not chain or chain[-1][0] != name:
+                chain.append((name, "(inlined)" in rest))
     return res
 
 
@@ -121,18 +126,45 @@ def main():
         if r["addr"] and exe:
             chain = addr2line_chain(exe, r["addr"])
             if chain:
-                r["file"] = chain[0]["file"]
-                r["line"] = chain[0]["line"]
-                r["symbol"] = chain[0]["function"]
-                r["inlined_into"] = [c["function"] for c in chain[1:]]
+                # addr2line prints the frames outermost first; the last
+                # one is the function the address really is in, and its
+                # file:line is the source of the sample.
+                leaf = chain[-1]
+                r["file"] = leaf["file"]
+                r["line"] = leaf["line"]
+                r["symbol"] = leaf["function"]
+                r["inlined_into"] = [c["function"] for c in chain[:-1]]
             else:
                 unknowns.append("no-debuginfo")
         cg = callers.get(sym) or callers.get(r["symbol"]) or {}
-        r["callers"] = cg.get("callers", [])
-        for n in cg.get("inlined", []):
+        chain = cg.get("chain", [])
+        # The leaf of the graph chain is the function the sample ran in.
+        # When it differs from perf's symbol column (an inlined body),
+        # the leaf is the symbol and the frames above it are its
+        # callers.
+        leaf = chain[-1][0] if chain else ""
+        if leaf and leaf != r["symbol"]:
+            r["symbol"] = leaf
+        above = chain[:-1] if chain and chain[-1][0] == leaf else chain
+        graph_callers = [n for n, inlined in above if not inlined]
+        graph_inlined = [n for n, inlined in above if inlined]
+        for n in graph_callers:
+            if n not in r["callers"]:
+                r["callers"].append(n)
+        for n in graph_inlined:
             if n not in r["inlined_into"]:
                 r["inlined_into"].append(n)
         r["symbol_short"] = r["symbol"].split("(")[0]
+        # A row in the target's own binary, named but without a source
+        # line, means the binary carries no debug info. A PLT stub or a
+        # libc row has no source of its own and is not missing one.
+        if (r["file"] is None and r["line"] is None
+                and "libc" not in (r["dso"] or "")
+                and r["dso"] and not r["dso"].startswith("[")
+                and "@plt" not in (r["symbol"] or "")
+                and not (r["symbol"] or "").startswith("0x")):
+            if "no-debuginfo" not in unknowns:
+                unknowns.append("no-debuginfo")
         if "libc" in (r["dso"] or "") and (r["addr"] or not r["symbol"]):
             libc_seen = True
             r["symbol"] = r["symbol"] or "libc:unresolved"

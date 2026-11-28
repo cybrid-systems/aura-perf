@@ -12,9 +12,11 @@
 # The expectation: the degrade chain finds the working level, the
 # diagnosis is still produced, and the JSON says it was degraded.
 set -eu
-dir=$(dirname "$0")
+# The artifacts land in the current directory: the judge runs this
+# script with its own build directory as the cwd, so the repository
+# stays clean.
 
-cat > "$dir/fake-perf" <<'PERF'
+cat > "fake-perf" <<'PERF'
 #!/bin/sh
 # A perf that can record, but not with a call graph and not with the
 # cycles event: the shape of paranoid=2 on a host without a PMU.
@@ -54,9 +56,9 @@ EOF
 esac
 exit 0
 PERF
-chmod +x "$dir/fake-perf"
+chmod +x "fake-perf"
 
-cat > "$dir/slow.c" <<'EOF'
+cat > "slow.c" <<'EOF'
 #include <stdio.h>
 #include <string.h>
 /* The slow spot: a linear strcmp scan over the table (slow.c line 7). */
@@ -70,9 +72,9 @@ int main(void) { printf("%d\n", find("key")); return 0; }
 EOF
 
 if command -v gcc >/dev/null 2>&1; then
-  gcc -O2 -g -fno-omit-frame-pointer "$dir/slow.c" -o "$dir/slow"
+  gcc -O2 -g -fno-omit-frame-pointer slow.c -o slow
 else
-  printf '#!/bin/sh\necho 0\n' > "$dir/slow"
-  chmod +x "$dir/slow"
+  printf '#!/bin/sh\necho 0\n' > slow
+  chmod +x slow
 fi
-echo "$dir/slow"
+echo "$PWD/slow"

@@ -2,8 +2,10 @@
 # S3: a Python target with a known linear-scan bottleneck.
 # The list.index lookup inside the loop is the hot spot.
 set -eu
-dir=$(dirname "$0")
-cat > "$dir/slow.py" <<'PY'
+# The artifact lands in the current directory: the judge runs this
+# script with its own build directory as the cwd, so the repository
+# stays clean.
+cat > "slow.py" <<'PY'
 import sys
 
 def find(keys, k):
@@ -21,4 +23,4 @@ def main():
 
 main()
 PY
-echo "$dir/slow.py"
+echo "$PWD/slow.py"

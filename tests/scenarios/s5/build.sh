@@ -1,8 +1,10 @@
 #!/bin/sh
 # S5: an Aura target with a known quadratic loop, closed by `fix`.
 set -eu
-dir=$(dirname "$0")
-cat > "$dir/grid.aura" <<'AURA'
+# The artifact lands in the current directory: the judge runs this
+# script with its own build directory as the cwd, so the repository
+# stays clean.
+cat > "grid.aura" <<'AURA'
 ; A small Aura program with a known quadratic loop: the grid path count
 ; recomputes every subproblem. Memoizing the recursion is the fix.
 (define (paths w h)
@@ -16,4 +18,4 @@ cat > "$dir/grid.aura" <<'AURA'
 
 (main 10 10)
 AURA
-echo "$dir/grid.aura"
+echo "$PWD/grid.aura"

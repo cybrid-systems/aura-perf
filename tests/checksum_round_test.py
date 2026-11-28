@@ -31,8 +31,12 @@ def main():
     lines = report.splitlines()
     decisions = [ln for ln in lines if ln.startswith(("round", "candidate", "strategy", "kernel", "verdict"))]
 
+    # The path is absolute now: out/ lands in the caller's directory
+    # (aura-perf#46), so the memory file is <cwd>/out/memory.json.
     check.that("checksum: nothing was remembered before this round",
-               "memory-loaded 0 path=out/memory.json" in lines)
+               any(ln.startswith("memory-loaded 0 ") and ln.endswith("out/memory.json")
+                   for ln in lines),
+               str([ln for ln in lines if ln.startswith("memory-loaded")]))
     check.that("checksum: the first round trials the two that fail",
                "round 1 candidates wrong-scale,redundant-pass" in lines, str(decisions))
     check.line("checksum: a trial that failed its constraint is the candidate's ROLLBACK",

@@ -29,8 +29,11 @@
   (let ((p (hash-ref spec "memory-path" "")))
     (if (and (string? p) (> (string-length p) 0))
         p
-        (string-append (hash-ref spec "out-dir" "out") "/memory.json"))))
-
+        (let ((out (let ((e (getenv "AURA_PERF_OUT")))
+                     (if (and (string? e) (> (string-length e) 0))
+                         e
+                         (hash-ref spec "out-dir" "out")))))
+          (string-append out "/memory.json")))))
 (define (perf:memory-load path)
   (let ((text (perf:read-text path)))
     (if (string=? text "")

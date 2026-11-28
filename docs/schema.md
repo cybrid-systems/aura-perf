@@ -1,0 +1,80 @@
+# aura-perf JSON schema (schema_version 1)
+
+Every `--json` stdout is **one** JSON object. Human text is the default
+(`--text`); `--json` replaces it, never mixes with it. aura-perf#46.
+
+## Envelope (every verb)
+
+| field | type | meaning |
+|---|---|---|
+| `schema_version` | int | always `1` for this document |
+| `kind` | string | `native-profile`, `perf-doctor`, `autotune-summary`, `autotune-evidence`, `diagnosis`, `cct-diff`, `cct-query`, `verified-hypothesis`, `eval-report` |
+| `ok` | bool | the verb succeeded |
+| `exit_reason` | string | `ok`, `workload-exit`, `usage`, `no-perf`, `paranoid`, `no-pmu`, `no-samples`, `record-failed`, `intend-unmet`, `install-failed`, `runtime-error`, … |
+| `aura` | object | `{commit, pinned, pin}` — the Aura build used (`null` commit when the verb needs no Aura); `pinned` compares against `baseline/aura-baseline.json` |
+| `environment` | object | perf tier: `{perf, profile_mode, event, callgraph, degraded, degrade_reason, paranoid}` |
+| `artifacts` | object | file paths written (`report`, `data`, `probe`, `symbols`, `summary`, `evidence`, `log`, …) |
+| `fix` | string? | on failure: the exact command that changes the situation |
+
+## Exit codes (all verbs)
+
+| code | meaning |
+|---|---|
+| 0 | success |
+| 1 | target/workload failed, but data was captured (`profile`: `workload_exit` set) |
+| 2 | usage error |
+| 3 | tool/permission unavailable (`fix` included; `doctor --install` is the repair path) |
+| 4 | target not met (`autotune` intend unmet; `doctor --strict` tier not full; blocked install) |
+
+## profile (`kind=native-profile`)
+
+`pid`, `seconds`, `command`, `workload_exit` (int|null), `top[]`
+(`overhead_pct`, `dso`, `symbol`, `symbol_short`, `addr`, `file`, `line`,
+`inlined_into[]`, `source`), `unknowns[]` (`no-debuginfo`,
+`libc-unresolved`, …), `plt_calls[]`.
+
+The degrade chain (aura-perf#42): call-graph `dwarf → fp → g → none`,
+event `cycles → cpu-clock`. `environment.profile_mode` is the level
+actually used; `degraded=true` whenever it is not `dwarf`+`cycles`.
+`out/probe.json` holds every level's result (shared with doctor).
+
+## doctor (`kind=perf-doctor`)
+
+`tier` (`full`/`degraded`), `profile_mode` (what `profile` will do),
+`probe` (the shared record probe), `tools[]`, `perms`, `sources[]`,
+`sudo`, `installs[]`. `--install` output is the **post-install** state.
+
+## autotune (`kind=autotune-summary` / `autotune-evidence`)
+
+summary: `before-ms`, `after-ms`, `before-samples[]`, `after-samples[]`,
+`keep`, `rollback`, `hot-child`, `intend-met` (0/1), `speedup-x`,
+`verdict-speedup`. evidence adds `class`, `hot-node`, `profile-fp`,
+`prefix`, `cct`, `baseline-cct`, `candidates[]`, `memory[]`.
+
+`out/` lands in the caller's directory (`--out DIR` overrides), demo
+included. Runtime noise goes to `out/aura.log`; `AURA_PERF_VERBOSE=1`
+prints it live.
+
+## diagnose (`kind=diagnosis`)
+
+`bottleneck` `{symbol, file, line, share_pct, class, class_evidence}`,
+`evidence` `{top[], callers[], degraded}`, `hypotheses[]`
+`{id, edit_site, change, constraint, metric, verify, risk}`,
+`confidence` (`high|medium|low`), `unknowns[]`.
+
+## diff / query (`kind=cct-diff` / `cct-query`)
+
+diff: `nodes[]` `{id, before, after, delta, removed, added}`,
+`hot_before`, `hot_after`. query: `nodes[]` in the same shape as the
+profile CCT.
+
+## verify (`kind=verified-hypothesis`)
+
+`decision` (`KEEP`/`ROLLBACK`), `reason`, `baseline` `{output_hash,
+wall_ms}`, `candidate` `{output_hash, wall_ms}`, `speedup_x`,
+`constraints_ok`. The original directory is never modified.
+
+## eval (`kind=eval-report`)
+
+`scenarios[]` `{name, verdict (pass|partial|fail), seconds, mode}`,
+`pass_rate`, `p50_seconds`, `p90_seconds`.

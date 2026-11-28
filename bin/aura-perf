@@ -487,6 +487,7 @@ case "$cmd" in
     exit_codes_rc=0
     cct_diff_rc=0
     verify_rc=0
+    verify_s1_rc=0
     target_type_rc=0
     joint_rc=0
     if command -v python3 >/dev/null 2>&1; then
@@ -586,6 +587,9 @@ case "$cmd" in
       # aura-perf#55: a patch gated in an isolated copy.
       python3 tests/verify_test.py
       verify_rc=$?
+      # aura-perf#41: S1's own target gated by verify (KEEP / ROLLBACK).
+      python3 tests/verify_s1_test.py
+      verify_s1_rc=$?
       # aura-perf#56: the target-type adapters.
       python3 tests/target_type_test.py
       target_type_rc=$?
@@ -688,6 +692,9 @@ case "$cmd" in
     fi
     if [ "$verify_rc" -ne 0 ]; then
       exit "$verify_rc"
+    fi
+    if [ "$verify_s1_rc" -ne 0 ]; then
+      exit "$verify_s1_rc"
     fi
     if [ "$target_type_rc" -ne 0 ]; then
       exit "$target_type_rc"

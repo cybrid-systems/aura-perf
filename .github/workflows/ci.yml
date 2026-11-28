@@ -51,8 +51,24 @@ jobs:
         run: python3 tests/agents_doc_test.py
       - name: Profile degrade chain and classified exits (fake perf)
         run: python3 tests/profile_degrade_test.py
+      - name: S1's target gated by verify (KEEP / ROLLBACK)
+        run: python3 tests/verify_s1_test.py
       - name: One-sentence scenario set (success rate and timings)
-        run: python3 scripts/scenarios_run.py --min-pass-rate 80 --max-p90 120
+        # The restricted-permission lane (#41): paranoid=2 is what an
+        # agent meets in a container without a PMU. The scenario set
+        # must still hold there, and the run reports the success rate
+        # and the P50/P90 timings. The setting is restored right after:
+        # the autotune demo below needs perf's counters to pick a hot
+        # child.
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=2 || true
+          mkdir -p out
+          python3 scripts/scenarios_run.py --min-pass-rate 80 --max-p90 120 \
+            --json > out/scenarios.json
+          rc=$?
+          cat out/scenarios.json
+          sudo sysctl -w kernel.perf_event_paranoid=1 || true
+          exit $rc
       - name: Autotune the sum-scan target
         run: ./run.sh autotune
         env:

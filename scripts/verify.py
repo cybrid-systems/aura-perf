@@ -166,6 +166,12 @@ def run_target(tree, cmd, timeout, outdir, name, repeats):
     The output goes to a file, not into memory: the target may print a
     lot. The fastest of `repeats` runs is the metric, so a cold start
     or a scheduling hiccup cannot fake a speedup.
+
+    Taking the minimum is a biased estimator: it flatters both sides
+    equally, which is what the "is this patch faster" question needs,
+    but it is not a proof of a speedup. A gate that must prove one
+    should compare medians over more runs, or ask for a margin wider
+    than the run-to-run spread. `--repeats` is the knob.
     """
     stdout_path = outdir / (name + ".out")
     stderr_path = outdir / (name + ".err")

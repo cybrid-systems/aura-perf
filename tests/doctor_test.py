@@ -7,6 +7,7 @@ the workspace-probe fallback, a usable perf, a restricted paranoid that
 turns into an ask line, an opt-in install that never runs in dry-run, and
 an install that refuses to prompt for sudo on a tty-less run.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -35,7 +36,8 @@ def write_exe(path, body):
 def tool_dir(tmp, perf=None, sudo_ok=True):
     d = Path(tempfile.mkdtemp(prefix="tools-", dir=tmp))
     for name in ("sh", "dirname", "readlink", "sed", "mkdir", "ln", "rm",
-                 "cat", "id", "true", "test", "uname", "printf"):
+                 "cat", "id", "true", "test", "uname", "printf",
+                 "mktemp", "timeout", "grep", "cut", "tr", "python3"):
         src = shutil.which(name, path="/usr/bin:/bin")
         if src:
             (d / name).symlink_to(src)
@@ -82,6 +84,30 @@ case "$1" in
     echo "permission denied" >&2
     exit 1 ;;
   record|sched|c2c|mem) exit 0 ;;
+esac
+exit 0
+"""
+
+# aura-perf#43: perf stat works but record -g is rejected (paranoid=2,
+# no PMU). The probe must report the mode profile will actually use.
+PERF_NOG = """#!/bin/sh
+case "$1" in
+  stat)
+    if [ "$2" = "--help" ]; then exit 0; fi
+    exit 0 ;;
+  record)
+    for a in "$@"; do
+      case "$a" in
+        -g|--call-graph) echo "Access to performance monitoring is limited; perf_event_paranoid setting is 2" >&2; exit 1 ;;
+      esac
+    done
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "-o" ]; then printf 'data' > "$a"; fi
+      prev=$a
+    done
+    exit 0 ;;
+  sched|c2c|mem) exit 0 ;;
 esac
 exit 0
 """
@@ -212,6 +238,25 @@ def main():
     check("a blocked install exits 4", r.returncode == 4, f"rc={r.returncode}")
     check("a blocked install ran no package manager", not apt_log.exists(), str(apt_log))
 
+    # 7. aura-perf#43: perf exists, stat ok, but -g is rejected. doctor
+    # must not promise a call-graph profile cannot take.
+    env_nog = dict(base, PATH=str(tool_dir(tmp, perf=PERF_NOG)))
+    r = run(env_nog)
+    check("record probe reports the real mode",
+          "profile-mode=none" in r.stdout and "probe record-mode=none" in r.stdout,
+          r.stdout + r.stderr)
+    check("the stat smoke still says the tool is present",
+          "tool perf state=ok" in r.stdout, r.stdout)
+    rj = run(env_nog, args=("--json",))
+    ok_json = False
+    try:
+        doc = json.loads(rj.stdout)
+        ok_json = (doc.get("schema_version") == 1 and doc.get("kind") == "perf-doctor"
+                   and doc.get("profile_mode") == "none"
+                   and doc.get("environment", {}).get("degraded") is True)
+    except Exception:
+        pass
+    check("doctor --json is one envelope with the probe", ok_json, rj.stdout + rj.stderr)
     shutil.rmtree(tmp, ignore_errors=True)
     return fail
 

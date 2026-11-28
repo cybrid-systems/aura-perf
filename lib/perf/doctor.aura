@@ -203,12 +203,34 @@
                   "why" (perf:doctor-clip
                           (perf:read-text "/tmp/aura-perf-doctor-perf.err") 120))))))
 
+; aura-perf#43: the real sampling probe, the SAME script profile runs
+; (scripts/perf-probe.sh). `perf stat` opening a counter does not mean
+; `perf record -g` is allowed: paranoid=2 without a PMU rejects the
+; call-graph. doctor reports the mode profile will actually use.
+(define (perf:doctor-record-probe bin)
+  (if (string=? bin "missing")
+      (hash "mode" "no-perf" "event" "" "callgraph" "" "degraded" #t
+            "reason" "no-perf" "fix" "aura-perf doctor --install")
+      (let* ((root (let ((r (getenv "AURA_PERF_ROOT")))
+                     (if (and (string? r) (> (string-length r) 0)) r ".")))
+             (rc (shell (string-append "sh " root "/scripts/perf-probe.sh " bin
+                                       " >/tmp/aura-perf-doctor-probe.json 2>/dev/null")))
+             (v (try (json-parse (perf:read-text "/tmp/aura-perf-doctor-probe.json"))
+                     (catch (e) #f))))
+        (if (hash? v)
+            v
+            (hash "mode" "unavailable" "event" "" "callgraph" "" "degraded" #t
+                  "reason" "probe-failed" "fix" "aura-perf doctor")))))
+
 (define (perf:doctor-tool name role pkg group)
   (let* ((path (perf:doctor-which name))
          (smoke (if (string=? name "perf")
                     (perf:doctor-perf-smoke path)
                     (hash "state" (if (string=? path "missing") "missing" "present")
-                          "why" ""))))
+                          "why" "")))
+         (probe (if (string=? name "perf")
+                    (perf:doctor-record-probe path)
+                    (hash))))
     (hash "name" name
           "role" role
           "group" group
@@ -216,6 +238,7 @@
           "path" path
           "state" (hash-ref smoke "state" "missing")
           "why" (hash-ref smoke "why" "")
+          "probe" probe
           "subs" (if (string=? name "perf")
                      (hash "stat" (perf:doctor-sub path "stat")
                            "record" (perf:doctor-sub path "record")
@@ -454,6 +477,7 @@
          (sources (perf:doctor-sources tools perms))
          (sudo (perf:doctor-sudo (hash-ref caps "root" #f)))
          (perf-tool (perf:doctor-tool-ref tools "perf"))
+         (probe (hash-ref perf-tool "probe" (hash)))
          (tier (if (string=? (hash-ref perf-tool "state" "") "ok")
                    "full" "degraded"))
          (installs (perf:doctor-groups tools family)))
@@ -465,6 +489,8 @@
           "sudo" sudo
           "sources" sources
           "tier" tier
+          "probe" probe
+          "profile-mode" (hash-ref probe "mode" "no-perf")
           "installs" installs)))
 
 (define (perf:doctor-tool-line t)
@@ -530,6 +556,11 @@
                        " os=" (hash-ref os "id" "?")
                        " family=" (hash-ref os "family" "?")
                        " pretty=\"" (hash-ref os "pretty" "") "\"")
+        (string-append "probe record-mode=" (hash-ref d "profile-mode" "?")
+                       " event=" (hash-ref (hash-ref d "probe" (hash)) "event" "")
+                       " degraded=" (perf:doctor-bool
+                                      (hash-ref (hash-ref d "probe" (hash)) "degraded" #t)))
+        (string-append "profile-mode=" (hash-ref d "profile-mode" "?"))
         (string-append "caps uid=" (number->string (hash-ref caps "uid" -1))
                        " root=" (perf:doctor-bool (hash-ref caps "root" #f))
                        " perfmon=" (perf:doctor-bool (hash-ref caps "perfmon" #f))

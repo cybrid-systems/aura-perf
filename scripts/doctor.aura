@@ -1,15 +1,23 @@
 (require "lib/perf/doctor" all:)
+(require "lib/perf/util" all:)
 
-(define d (perf:doctor))
-(define lines (append (perf:doctor-lines d) (perf:doctor-install! d)))
+; aura-perf#43: --install prints the FINAL state. Run the install first
+; (its lines are kept), then probe again; the status lines below are the
+; post-install ones, so one call is enough.
+(define d0 (perf:doctor))
+(define install-lines (perf:doctor-install! d0))
+(define installed?
+  (let loop ((xs install-lines))
+    (cond ((null? xs) #f)
+          ((and (>= (string-length (car xs)) 10)
+                (string=? (substring (car xs) 0 10) "install ok"))
+           #t)
+          (else (loop (cdr xs))))))
+(define d (if installed? (perf:doctor) d0))
+(define lines (append (perf:doctor-lines d) install-lines))
 
-(let loop ((xs lines))
-  (if (null? xs)
-      #t
-      (begin
-        (display (car xs))
-        (newline)
-        (loop (cdr xs)))))
+(define json? (let ((v (getenv "AURA_PERF_DOCTOR_JSON")))
+                (and (string? v) (string=? v "1"))))
 
 (define (any-prefix? xs prefix)
   (let loop ((ys xs))
@@ -22,11 +30,39 @@
 (define strict? (let ((v (getenv "AURA_PERF_DOCTOR_STRICT")))
                   (and (string? v) (string=? v "1"))))
 
-(if (and strict? (not (string=? (hash-ref d "tier" "") "full")))
-    (exit 4)
-    #t)
+(define install-failed?
+  (or (any-prefix? lines "install failed")
+      (any-prefix? lines "install blocked")))
 
-(if (or (any-prefix? lines "install failed")
-        (any-prefix? lines "install blocked"))
-    (exit 4)
-    (exit 0))
+(define code
+  (cond ((and strict? (not (string=? (hash-ref d "tier" "") "full"))) 4)
+        (install-failed? 4)
+        (else 0)))
+
+(if json?
+    (let* ((probe (hash-ref d "probe" (hash)))
+           (env (hash "profile_mode" (hash-ref d "profile-mode" "no-perf")
+                      "event" (hash-ref probe "event" "")
+                      "callgraph" (hash-ref probe "callgraph" "")
+                      "degraded" (hash-ref probe "degraded" #t)
+                      "degrade_reason" (let ((r (hash-ref probe "reason" "")))
+                                         (if (string=? r "") #f r))
+                      "paranoid" (hash-ref (hash-ref d "perms" (hash))
+                                           "perf-events" (hash)))))
+      ; The envelope is assembled by the same python helper the other
+      ; verbs use, so schema_version/aura stay in one place.
+      (perf:write-text "/tmp/aura-perf-doctor-value.json" (json-encode d))
+      (shell (string-append "python3 " (let ((r (getenv "AURA_PERF_ROOT")))
+                                         (if (and (string? r) (> (string-length r) 0)) r "."))
+                            "/scripts/doctor_json.py /tmp/aura-perf-doctor-value.json "
+                            (number->string code)))
+      (exit code))
+    (let loop ((xs lines))
+      (if (null? xs)
+          #t
+          (begin
+            (display (car xs))
+            (newline)
+            (loop (cdr xs))))))
+
+(exit code)

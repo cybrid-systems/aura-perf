@@ -40,6 +40,11 @@ def judge(name, workdir=None):
                 "seconds": round(time.time() - t0, 2), "detail": b.stderr[:300]}
     e = exp["expect"]
     env = dict(os.environ)
+    # A scenario may set environment variables for the run. "{build}"
+    # is the scenario's own build directory, so a scenario can point at
+    # a stub it wrote.
+    for key, value in (exp.get("env") or {}).items():
+        env[key] = str(value).replace("{build}", str(bdir))
 
     # The install scenario has no --json and no report: its exit code
     # is the verdict.
@@ -103,12 +108,24 @@ def judge(name, workdir=None):
         unknown_hit = any(u in e["unknowns_any"] for u in unknowns)
     else:
         unknown_hit = True
+    # The environment the run actually had: degraded=true when the
+    # sampling had to fall back, and the mode it used.
+    env_doc = doc.get("environment") or {}
+    degraded_hit = (env_doc.get("degraded") is True) if "degraded" in e else True
+    mode = env_doc.get("profile_mode")
+    if "profile_mode_any" in e:
+        mode_hit = mode in e["profile_mode_any"]
+    elif "profile_mode" in e:
+        mode_hit = mode == e["profile_mode"]
+    else:
+        mode_hit = True
     hyp_hit = (any(h.get("id") == e.get("hypothesis_id") for h in hyps)
                if "hypothesis_id" in e else True)
     line_hit = (bneck.get("file") == e.get("file") and bneck.get("line") == e.get("line")) \
         if "file" in e else True
 
-    if sym_hit and class_hit and hyp_hit and unknown_hit and (line_hit or exp.get("line_optional")):
+    if (sym_hit and class_hit and hyp_hit and unknown_hit and degraded_hit
+            and mode_hit and (line_hit or exp.get("line_optional"))):
         verdict = "pass"
     elif sym_hit or class_hit:
         verdict = "partial"
@@ -118,8 +135,10 @@ def judge(name, workdir=None):
             "symbol": sym[:60], "class": bneck.get("class"),
             "file": bneck.get("file"), "line": bneck.get("line"),
             "line_hit": line_hit, "class_hit": class_hit, "hyp_hit": hyp_hit,
+            "degraded_hit": degraded_hit, "mode_hit": mode_hit,
             "unknowns": doc.get("unknowns", []),
-            "mode": doc.get("environment", {}).get("profile_mode")}
+            "mode": env_doc.get("profile_mode"),
+            "degraded": env_doc.get("degraded")}
 
 
 def main():

@@ -582,7 +582,7 @@ Trial 在子进程的 `evo:trial` 里做，live 指纹不变；过门才在父�
 
 `aura-perf diff A.json B.json` 与 `aura-perf query FILE.json --hot N|--subtree NODE|--callers SYM|--class C`（#53）把 CCT 的查询从 Aura 库搬到 CLI：两次 profile 的差异（节点增减、耗时变化、热点排名、类别变化）与常用查询，JSON 同一套 envelope。
 
-`aura-perf eval`（#57）跑 `tests/scenarios/` 的一句话场景集，报告成功率与 P50/P90。
+`aura-perf eval`（#57）跑 `tests/scenarios/` 的一句话场景集，报告成功率与 P50/P90。场景集覆盖：C 的线性扫描（S1）、Aura 解析器的平方重扫（S2）、Python 线性扫描（S3）、干净 HOME 的安装（S4）、Aura 目标的闭环（S5）、受限权限环境（S6：stub perf 拒绝调用链与 cycles 事件，降级链必须找到还能用的档位并说明 `degraded=true`）。
 
 `aura-perf` 的机器可读输出统一成一个 envelope（#46）：`schema_version`、`kind`、`ok`、`exit_reason`、`aura`、`environment`、`artifacts`，schema 见 [schema.md](schema.md)。退出码：0 成功、1 目标失败但有数据、2 用法错误、3 工具/权限不可用（带 `fix`）、4 未达标。
 

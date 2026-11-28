@@ -22,12 +22,15 @@ ROOT = Path(__file__).resolve().parents[1]
 VERIFY = ROOT / "scripts" / "verify.py"
 
 # ── the C project under test ─────────────────────────────────────────
+# The slow spot does the same work ten times over. The fast patch does
+# it once and multiplies: same output, ten times less work. A margin
+# this wide cannot be flipped by machine noise.
 C_SLOW = """\
 #include <stdio.h>
 
 static volatile long guard = 0;
 
-/* The slow spot: the same work is done twice. */
+/* The slow spot: the same work is done ten times over. */
 static long work(long n)
 {
     long total = 0;
@@ -41,35 +44,46 @@ static long work(long n)
 
 int main(void)
 {
-    long n = 60000000;
-    long a = work(n);
-    long b = work(n);
-    printf("%ld\\n", a + b);
+    long n = 30000000;
+    long total = 0;
+    int k;
+    for (k = 0; k < 10; k++)
+        total += work(n);
+    printf("%ld\\n", total);
     return 0;
 }
 """
 
-# same output, half the work
+# same output, one tenth of the work
 C_FAST = C_SLOW.replace(
-    """    long a = work(n);
-    long b = work(n);
-    printf("%ld\\n", a + b);""",
-    """    long a = work(n);
-    printf("%ld\\n", a + a);""")
+    """    long total = 0;
+    int k;
+    for (k = 0; k < 10; k++)
+        total += work(n);
+    printf("%ld\\n", total);""",
+    """    long one = work(n);
+    printf("%ld\\n", one * 10);""")
 
-# same output, more work
+# same output, twice the work
 C_SLOWER = C_SLOW.replace(
-    """    long a = work(n);
-    long b = work(n);
-    printf("%ld\\n", a + b);""",
-    """    long a = work(n);
-    long b = work(n);
-    long c = work(n);
-    printf("%ld\\n", a + b + c - c);""")
+    """    long total = 0;
+    int k;
+    for (k = 0; k < 10; k++)
+        total += work(n);
+    printf("%ld\\n", total);""",
+    """    long total = 0;
+    long extra = 0;
+    int k;
+    for (k = 0; k < 10; k++)
+        total += work(n);
+    for (k = 0; k < 10; k++)
+        extra += work(n);
+    guard = extra;
+    printf("%ld\\n", total);""")
 
 # different output
-C_CHANGED = C_SLOW.replace('printf("%ld\\n", a + b);',
-                           'printf("%ld\\n", a + b + 1);')
+C_CHANGED = C_SLOW.replace('printf("%ld\\n", total);',
+                           'printf("%ld\\n", total + 1);')
 
 # does not compile
 C_BROKEN = C_SLOW.replace("    return total;", "    return total;;; )")
@@ -91,13 +105,18 @@ SH_FAST = """\
 echo "7200060000"
 """
 
+# same output, twice the work
 SH_SLOWER = """\
 #!/bin/sh
 total=0
 i=1
-while [ "$i" -le 240000 ]; do
+while [ "$i" -le 120000 ]; do
     total=$((total + i))
     i=$((i + 1))
+done
+j=1
+while [ "$j" -le 120000 ]; do
+    j=$((j + 1))
 done
 echo "$total"
 """

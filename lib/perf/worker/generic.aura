@@ -1,0 +1,541 @@
+; The generic trial worker (aura-perf#52): one candidate, one process.
+; Nothing here names a target: the job carries the seed, the kernel,
+; the mutations and the baked inputs/oracle values. The fallback
+; inputs (perf:range + perf:sum-ref) only apply when the parent baked
+; nothing, which the generated spec always does.
+; AURA_PERF_JOB is a JSON file. The trial runs in a forked worldline
+; (evo:trial). This process must be started with AURA_SANDBOX=off or the
+; child workspace refuses mutate:rebind.
+
+(require "std/evo-core" all:)
+(require "std/bus" all:)
+(require "std/string" all:)
+(require "lib/perf/util" all:)
+(require "lib/perf/score" all:)
+(require "lib/perf/cct" all:)
+(require "lib/perf/profile" all:)
+(require "lib/perf/gate" all:)
+(require "lib/perf/probe" all:)
+
+(define bus-session -1)
+(define bus-task-id -1)
+
+(define (bus-fail! code)
+  (if (>= bus-task-id 0)
+      (try (bus:fail bus-session bus-task-id code) (catch (e) #f))
+      #f))
+
+(define (worker-fail why)
+  (bus-fail! 0)
+  (display why)
+  (newline)
+  (error why))
+
+(define job-path (getenv "AURA_PERF_JOB"))
+
+(if (or (not (string? job-path)) (string=? job-path ""))
+    (worker-fail "AURA_PERF_JOB is unset")
+    #t)
+
+(define job (json-parse (perf:read-text job-path)))
+
+(if (not (hash? job))
+    (worker-fail "job json is not a hash")
+    #t)
+
+; When the parent dispatched this job as a bus task, claim exactly that
+; task before doing the work. The lease is long enough for a heavy
+; candidate; the worker completes it after writing the result.
+(define bus-task-env (getenv "AURA_PERF_BUS_TASK_ID"))
+(define bus-ws-env (getenv "AURA_PERF_BUS_WORKSPACE"))
+(if (and (string? bus-task-env) (string? bus-ws-env)
+         (> (string-length bus-task-env) 0) (> (string-length bus-ws-env) 0))
+    (let ((tid (string->number bus-task-env))
+          (ws (string->number bus-ws-env)))
+      (if (and (number? tid) (number? ws))
+          (let ((a (bus:attach "" ws 4 7 255)))
+            (if (bus:ok? a)
+                (let ((sid (car (cdr a))))
+                  (if (bus:ok? (bus:claim sid 600000 tid))
+                      (begin
+                        (set! bus-session sid)
+                        (set! bus-task-id tid)
+                        (display "bus-claim ")
+                        (display tid)
+                        (newline))
+                      (worker-fail "bus claim failed")))
+                (worker-fail "bus attach failed")))
+          #f))
+    #f)
+
+(define seed (perf:read-text (hash-ref job "seed" "")))
+(if (string=? seed "")
+    (worker-fail "seed text is empty")
+    #t)
+
+(set-code seed)
+(eval-current)
+
+(define target (hash-ref job "target" "bench-kernel"))
+(define kernel-name (hash-ref job "kernel" target))
+(define genome (hash-ref job "genome" ""))
+(define ident (hash-ref job "id" "candidate"))
+(define role (hash-ref job "role" "candidate"))
+(define repeats (hash-ref job "repeats" 3))
+
+; The defines the auto-probe may wrap. The spec's count-names wins; without
+; one, every top-level define in the seed except the kernel and the runtime's
+; own perf- helpers. The target's perf-worldline-measure, when present, is
+; still the measurement that runs.
+(define (probe-name? n)
+  (and (not (string=? n kernel-name))
+       (not (string-prefix? n "perf-"))
+       (not (string-prefix? n "perf:"))))
+
+(define probe-names
+  (let ((named (hash-ref job "count-names" '())))
+    (let loop ((xs (if (pair? named) named (perf:define-names seed)))
+               (acc '()))
+      (if (null? xs)
+          (reverse acc)
+          (loop (cdr xs)
+                (if (and (string? (car xs)) (probe-name? (car xs)))
+                    (cons (car xs) acc)
+                    acc))))))
+
+; Which measurement produced the worldline tree. "target" is the seed's own
+; perf-worldline-measure; "auto-probe" is the runtime-generated fallback.
+(define cct-source "none")
+
+; An empty genome is the un-rebound baseline: same child shape as a
+; candidate, but mutate:rebind is not applied. The null candidate passes
+; the target's own define text and does rebind.
+;
+; The base of the site floor is measured HERE, before the rebind, in
+; this process: the two sides of the site comparison then differ by the
+; candidate and by nothing else. Two processes are two histories, and
+; the histories move the numbers (the region timer is sensitive to the
+; allocation history), so a base measured in another process can make a
+; candidate that changes nothing look like a win on its own site.
+;
+; The base is measured with the target rebound to its OWN body, not
+; un-rebound: a rebound define is called through a faster path, so an
+; un-rebound base flatters every candidate (on the aura-redis GET path
+; the same define measured 14 ms un-rebound and 5 ms rebound).
+(define base-cct (hash "kind" "perf-cct" "nodes" '()))
+(define null-genome (hash-ref job "null-genome" ""))
+
+; A candidate may rewrite several defines. The job carries the full list;
+; the single-target fields are the one-entry case, kept for older jobs and
+; for the report.
+(define mutations
+  (let ((ms (hash-ref job "mutations" '())))
+    (if (pair? ms)
+        ms
+        (list (hash "target" target "genome" genome)))))
+
+(define null-mutations
+  (let ((ms (hash-ref job "null-mutations" '())))
+    (if (pair? ms)
+        ms
+        (if (and (string? null-genome) (> (string-length null-genome) 0))
+            (list (hash "target" target "genome" null-genome))
+            '()))))
+
+; ── headroom probe ───────────────────────────────────────────────
+; A headroom job is not a candidate: it replaces one site with a cheap
+; stub, runs the kernel once, and times it. The difference from the
+; baseline is the site's upper bound. The stub is installed on the live
+; binding with set! (a varargs lambda needs no arity), and the original
+; procedure is restored before the trial returns. A stub that makes the
+; kernel throw is reported as such, not as a 0 ms win.
+(define headroom-stub (hash-ref job "headroom-stub" "0"))
+(define headroom-saved (hash))
+
+(define (headroom-saved-get) headroom-saved)
+
+(define (apply-headroom)
+  (let ((v (try (eval (string->symbol target)) (catch (e) #f))))
+    (if (not (procedure? v))
+        #f
+        (begin
+          (hash-set! (headroom-saved-get) target v)
+          (try (eval (string-append "(set! " target " (lambda args "
+                                    headroom-stub "))"))
+               (catch (e) #f))
+          #t))))
+
+(define (restore-headroom)
+  (try (eval (string-append "(set! " target
+                            " (hash-ref (headroom-saved-get) \"" target "\"))"))
+       (catch (e) #f))
+  #t)
+
+(define (headroom-restored? xs exp)
+  (let ((v (try (run-kernel xs) (catch (e) 'headroom-error))))
+    (equal? v exp)))
+
+(define (headroom-evaluate)
+  (let* ((ho (heldout-of))
+         (xs (hash-ref ho "input" '()))
+         (oracle (hash-ref ho "oracle" perf:sum-ref))
+         (probe (try (run-kernel xs) (catch (e) 'headroom-error))))
+    (if (eq? probe 'headroom-error)
+        (begin
+          (restore-headroom)
+          (let ((r (screen-result -1 (hash "kind" "perf-cct" "nodes" '())
+                                  "headroom-error" -1 0 '())))
+            (hash-set! (hash-ref r "behavior") "restored"
+                       (if (headroom-restored? xs (oracle xs)) 1 0))
+            r))
+        (let ((tm (perf:time-checked repeats run-kernel xs oracle)))
+          (restore-headroom)
+          (let ((r (screen-result -1 (hash "kind" "perf-cct" "nodes" '())
+                                  "headroom"
+                                  (hash-ref tm "median" -1)
+                                  0
+                                  (hash-ref tm "samples" '()))))
+            (hash-set! (hash-ref r "behavior") "restored"
+                       (if (headroom-restored? xs (oracle xs)) 1 0))
+            r)))))
+
+(define (nonempty-mutations? ms)
+  (let loop ((xs ms))
+    (if (null? xs)
+        #f
+        (let ((g (hash-ref (car xs) "genome" "")))
+          (if (and (string? g) (> (string-length g) 0))
+              #t
+              (loop (cdr xs)))))))
+
+; Apply every mutation in one workspace edit. The caller evaluates once
+; after the last rebind, so the worldline sees the set atomically.
+(define (rebind-all ms tag)
+  (let loop ((xs ms))
+    (if (null? xs)
+        #t
+        (let* ((m (car xs))
+               (t (hash-ref m "target" ""))
+               (g (hash-ref m "genome" "")))
+          (if (or (not (string? t)) (string=? t "")
+                  (not (string? g)) (string=? g ""))
+              (loop (cdr xs))
+              (let ((rb (mutate:rebind t g tag)))
+                (if (eq? rb #t)
+                    (loop (cdr xs))
+                    rb))))))) 
+
+(define (measure-tree screen-xs screen-ms)
+  (if (or (not (= (hash-ref job "count-defines" 0) 1))
+          (null? screen-xs))
+      (hash "kind" "perf-cct" "nodes" '())
+      (worldline-cct run-kernel screen-xs screen-ms
+                    (hash-ref job "kernel" "bench-kernel"))))
+
+; The sites the screen decision is made on. The parent names them per
+; candidate (a set has several); the fallback is the single target, so a
+; job written before this field still screens the whole kernel.
+(define screen-sites
+  (let ((ss (hash-ref job "screen-sites" '())))
+    (if (and (list? ss) (pair? ss)) ss (list target))))
+
+; One cheap input, one timed run, one tree. The tree is what the screen
+; reads now: a 25% win on a hot site is visible even when the whole
+; kernel's median moves less than the timer. When count-defines is off
+; the tree is empty and the caller falls back to the whole-kernel number.
+(define (screen-measure)
+  (let* ((spec (screen-of))
+         (xs (if spec (hash-ref spec "input" '()) '()))
+         (screen (if (not spec)
+                     (hash "median" -1)
+                     (perf:time-checked 1 run-kernel
+                                        (hash-ref spec "input" '())
+                                        (hash-ref spec "oracle" perf:sum-ref))))
+         (ms (hash-ref screen "median" -1)))
+    (list xs ms (measure-tree xs ms))))
+
+(define null-heldout-ms -1)
+(define null-sched (hash "available" 0))
+
+(define (measure-base)
+  ; The null: the target rebound to its own body, measured in this
+  ; process, so the gate's two numbers - the null's and the candidate's -
+  ; come from the same process, in the same shape, and differ by the
+  ; candidate and by nothing else. Across processes they differ by the
+  ; machine's load and by the allocation history, which is worth more
+  ; than the floor.
+  ;
+  ; The null is measured FIRST, before the candidate is applied. On a
+  ; build with the LLVM JIT the first measurement in a process pays the
+  ; warm-up (the JIT tiers up), so the null reads slower than the same
+  ; code measured later and the floor flatters the candidate. The
+  ; reference that does not have that bias is the null job's own
+  ; measurement (a separate process, measured on its own); the runtime
+  ; reports both: "null-candidate heldout-ms" (the job) and the
+  ; candidate's "ref-ms" (this one).
+  (if (null? null-mutations)
+      #f
+      (let ((rb (rebind-all null-mutations "perf-null-base")))
+        (if (not (eq? rb #t))
+            #f
+            (begin
+              (eval-current)
+              (let* ((m (screen-measure))
+                     (ho (heldout-of))
+                     (tm (perf:time-checked repeats run-kernel
+                                            (hash-ref ho "input" '())
+                                            (hash-ref ho "oracle" perf:sum-ref))))
+                (set! base-cct (car (cddr m)))
+                (set! null-heldout-ms (hash-ref tm "median" -1))
+                (set! null-sched (hash-ref tm "sched" (hash "available" 0)))
+                null-heldout-ms))))))
+
+(define (apply-candidate c)
+  (cond ((string=? role "headroom") (apply-headroom))
+        ((string=? role "baseline") #t)
+        ((not (nonempty-mutations? mutations)) #t)
+        (else
+       (begin
+         ; The base of the site floor, in this process, in the same
+         ; shape as the candidate's own measurement: every target is
+         ; rebound to its own body first, then the candidate set is
+         ; applied on top. One eval after the set, not one per define.
+         (measure-base)
+         (let ((rb (rebind-all mutations "perf-trial")))
+           (if (eq? rb #t)
+               (begin (eval-current) #t)
+               rb))))))
+
+(define (run-kernel xs)
+  (let ((fn (try (eval (string->symbol kernel-name)) (catch (e) #f))))
+    (if (procedure? fn)
+        (fn xs)
+        'perf-error)))
+
+(define (baked-oracle cases)
+  (lambda (xs)
+    (let loop ((cs (if (list? cases) cases '())))
+      (if (null? cs)
+          'perf-missing
+          (if (equal? (hash-ref (car cs) "input" #f) xs)
+              (hash-ref (car cs) "expected" #f)
+              (loop (cdr cs)))))))
+
+(define (case-inputs cases)
+  (let loop ((cs (if (list? cases) cases '())) (acc '()))
+    (if (null? cs)
+        (reverse acc)
+        (loop (cdr cs) (cons (hash-ref (car cs) "input" '()) acc)))))
+
+(define cand
+  (evo:candidate genome
+                 (hash "target" target "thought" ident)))
+
+; The tree of one worldline. The target program measures it: the seed
+; knows the arity of its own defines, so it can count the calls of the
+; defines it wants in the tree and report the rows. The runtime only
+; adds the root (the kernel it measured) and builds the tree.
+;
+; A seed that does not implement perf-worldline-measure has no worldline
+; tree. The report then says measured=0, which is the truth: nothing was
+; measured in that worldline.
+(define (worldline-rows kernel xs)
+  (let ((measure (try (eval (string->symbol "perf-worldline-measure"))
+                      (catch (e) #f))))
+    (if (procedure? measure)
+        (begin
+          (set! cct-source "target")
+          (let ((rows (try (measure kernel xs) (catch (e) '()))))
+            (if (list? rows) rows '())))
+        (if (pair? probe-names)
+            (let ((rows (try (perf:auto-worldline-measure kernel xs probe-names kernel-name)
+                             (catch (e) '()))))
+              (set! cct-source (if (and (list? rows) (pair? rows)) "auto-probe" "none"))
+              (if (list? rows) rows '()))
+            '()))))
+
+; The spec may name the defines that belong in the tree. Without a
+; list every row the seed reports is kept.
+(define (count-row? row names)
+  (if (pair? names)
+      (perf:member? names (hash-ref row "name" ""))
+      #t))
+
+(define (worldline-cct kernel xs root-ms root-name)
+  (let ((rows (let loop ((xs (worldline-rows kernel xs)) (acc '()))
+                (if (null? xs)
+                    (reverse acc)
+                    (loop (cdr xs)
+                          (if (count-row? (car xs) (hash-ref job "count-names" '()))
+                              (cons (car xs) acc)
+                              acc))))))
+    (if (null? rows)
+        (hash "kind" "perf-cct" "nodes" '())
+        (perf:cct-build (perf:count-rows root-name root-ms rows)))))
+
+(define (screen-result screen-ms cct fidelity heldout-ms mismatches samples)
+  (hash "objectives" (hash "heldout-ms" heldout-ms)
+        "constraints" (hash "checksum" mismatches)
+        "behavior" (hash "mismatches" mismatches
+                         "samples" samples
+                         "fidelity" fidelity
+                         "screen-ms" screen-ms
+                         "cct" cct
+                         ; The tree of the same process before the
+                         ; rebind: the base of the site floor.
+                         "base-cct" base-cct
+                         ; The null's held-out, in the same process:
+                         ; the reference the gate compares with.
+                         "null-heldout-ms" null-heldout-ms)))
+
+(define (heldout-of)
+  (let ((baked (hash-ref job "heldout" #f)))
+    (if (and (hash? baked) (not (eq? (hash-ref baked "input" 'missing) 'missing)))
+        (hash "input" (hash-ref baked "input" '())
+              "oracle" (lambda (ys) (hash-ref baked "expected" #f)))
+        (hash "input" (perf:range (hash-ref job "heldout-n" 0))
+              "oracle" perf:sum-ref))))
+
+(define (screen-of)
+  (let ((baked (hash-ref job "screen" #f)))
+    (if (and (hash? baked) (not (eq? (hash-ref baked "input" 'missing) 'missing)))
+        (hash "input" (hash-ref baked "input" '())
+              "oracle" (lambda (ys) (hash-ref baked "expected" #f)))
+        (let ((n (hash-ref job "screen-n" 0)))
+          (if (and (number? n) (> n 0))
+              (hash "input" (perf:range n) "oracle" perf:sum-ref)
+              #f)))))
+
+(define (check-of)
+  (let ((baked (hash-ref job "checks" #f)))
+    (if (and (list? baked) (pair? baked))
+        (perf:check-kernel run-kernel (case-inputs baked) (baked-oracle baked))
+        (perf:check-kernel run-kernel (perf:check-inputs)))))
+
+; The trial's engine cost: compile cascades, mutate batches, JIT
+; deopts, arena compactions. The delta is the whole child, including the
+; null base and the candidate apply; it explains why a fast-looking
+; mutation still cost a rebuild. available=0 when the primitive is not
+; safe in this process.
+(define engine-before (perf:engine-brief))
+
+(define tr
+  (evo:trial cand
+             (hash "apply" apply-candidate
+                   "timeout-ms" (hash-ref job "timeout-ms" 60000)
+                   "evaluate"
+                   (lambda (c)
+                     (if (string=? role "headroom")
+                         (headroom-evaluate)
+                     (let ((chk (check-of)))
+                       (if (> (hash-ref chk "mismatches" 1) 0)
+                           (screen-result -1
+                                          (hash "kind" "perf-cct" "nodes" '())
+                                          "checksum" -1
+                                          (hash-ref chk "mismatches")
+                                          '())
+                           (let* ((screen-spec (screen-of))
+                                  (m (if screen-spec
+                                         (screen-measure)
+                                         (list '() -1 (hash "kind" "perf-cct" "nodes" '()))))
+                                  (screen-xs (car m))
+                                  (screen-ms (cadr m))
+                                  (screen-cct (car (cddr m)))
+                                  (base-site (perf:site-sum base-cct screen-sites #t))
+                                  (cand-site (perf:site-sum screen-cct screen-sites #f))
+                                  (site-screen? (and screen-spec
+                                                     (number? base-site) (> base-site 0)
+                                                     (number? cand-site) (>= cand-site 0)))
+                                  (hold (and (not (string=? role "null"))
+                                             (not (string=? role "baseline"))
+                                             (if site-screen?
+                                                 (perf:screen-prune?
+                                                   base-site cand-site
+                                                   (hash-ref job "screen-slack-ms" 5))
+                                                 (perf:screen-prune?
+                                                   (hash-ref job "screen-baseline-ms" -1)
+                                                   screen-ms
+                                                   (hash-ref job "screen-slack-ms" 5))))))
+                             ; The tree is from the cheap screen input, in the
+                             ; same process as the screen timing. The screen
+                             ; decision reads the candidate's sites against
+                             ; the null base's sites; the whole-kernel number
+                             ; is the fallback when the tree has no sites.
+                             (if hold
+                                 (let ((r (screen-result screen-ms screen-cct
+                                                         "screen-pruned" -1 0 '())))
+                                   (let ((b (hash-ref r "behavior" (hash))))
+                                     (hash-set! b "screen-site-ms" cand-site)
+                                     (hash-set! b "screen-base-site-ms" base-site)
+                                     (hash-set! b "screen-site" (perf:join screen-sites "+"))
+                                     r))
+                                 (let* ((ho (heldout-of))
+                                        (tm (perf:time-checked repeats run-kernel
+                                                               (hash-ref ho "input" '())
+                                                               (hash-ref ho "oracle" perf:sum-ref))))
+                                   (let ((r (screen-result screen-ms screen-cct "held-out"
+                                                           (hash-ref tm "median")
+                                                           (hash-ref tm "mismatches")
+                                                           (hash-ref tm "samples" '()))))
+                                     (let ((b (hash-ref r "behavior" (hash))))
+                                       (hash-set! b "screen-site-ms" cand-site)
+                                       (hash-set! b "screen-base-site-ms" base-site)
+                                       (hash-set! b "screen-site" (perf:join screen-sites "+"))
+                                       (hash-set! b "sched" (hash-ref tm "sched" (hash "available" 0)))
+                                       (hash-set! b "heldout-dist" (hash-ref tm "dist" (hash)))
+                                       r))))))))))))
+
+(define engine-after (perf:engine-brief))
+(define engine-delta (perf:engine-delta engine-before engine-after))
+
+(define objs (hash-ref tr "objectives" (hash)))
+(define beh (hash-ref tr "behavior" (hash)))
+(define constraints (hash-ref tr "constraints" (hash)))
+(define mismatches (hash-ref beh "mismatches" (hash-ref constraints "checksum" -1)))
+(define status (hash-ref tr "status" "error"))
+(define checksum-ok
+  (if (and (string=? status "ok") (number? mismatches) (= mismatches 0)) 1 0))
+
+(define result
+  (hash "id" ident
+        "status" status
+        "checksum-ok" checksum-ok
+        "live-unchanged" (if (eq? (hash-ref tr "live-unchanged" #f) #t) 1 0)
+        "trial-applied" (if (eq? (hash-ref tr "trial-applied" #f) #t) 1 0)
+        "mismatches" (if (number? mismatches) mismatches -1)
+        "heldout-ms" (hash-ref objs "heldout-ms" -1)
+        "samples" (hash-ref beh "samples" '())
+        "fidelity" (hash-ref beh "fidelity" "")
+        "headroom-restored" (hash-ref beh "restored" 0)
+        "screen-ms" (hash-ref beh "screen-ms" -1)
+        "screen-site-ms" (hash-ref beh "screen-site-ms" -1)
+        "screen-base-site-ms" (hash-ref beh "screen-base-site-ms" -1)
+        "screen-site" (hash-ref beh "screen-site" "")
+        "cct" (hash-ref beh "cct" (hash "kind" "perf-cct" "nodes" '()))
+        "cct-source" cct-source
+        "base-cct" (hash-ref beh "base-cct" (hash "kind" "perf-cct" "nodes" '()))
+        "null-heldout-ms" (hash-ref beh "null-heldout-ms" -1)
+        "null-sched" null-sched
+        "sched" (hash-ref beh "sched" (hash "available" 0))
+        "heldout-dist" (hash-ref beh "heldout-dist" (hash))
+        "engine" engine-delta
+        "dur-ms" (hash-ref tr "dur-ms" 0)
+        "error" (let ((e (hash-ref tr "error" #f)))
+                  (if (string? e) e ""))))
+
+(perf:write-text (hash-ref job "result" "") (json-encode result))
+(if (>= bus-task-id 0)
+    (if (string=? status "ok")
+        (begin (bus:complete bus-session bus-task-id 0)
+               (display "bus-complete ")
+               (display bus-task-id)
+               (newline))
+        (begin (bus:fail bus-session bus-task-id 0)
+               (display "bus-fail ")
+               (display bus-task-id)
+               (newline)))
+    #f)
+(display ident)
+(display " ")
+(display status)
+(newline)

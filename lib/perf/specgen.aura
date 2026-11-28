@@ -1,0 +1,35 @@
+; Generated-spec support (aura-perf#52): a target command becomes an
+; oracle without a handwritten spec.
+;
+; The target program is run once by the CLI (scripts/fix.py) and its
+; stdout + exit code are recorded in out/target-baseline.json. The
+; generated spec reads that file: the oracle is the recorded stdout
+; (string), the check is "the kernel's printed output equals it".
+;
+; For Aura targets whose kernel returns a value instead of printing,
+; the spec can use perf:stdout-oracle on a thunk that displays the
+; result; the contract is the same observable output.
+
+(export perf:target-baseline perf:stdout-oracle perf:cmd-inputs)
+
+(require "lib/perf/util" all:)
+
+; Read the CLI-recorded baseline: (hash "stdout" s "exit" n "wall-ms" n).
+; #f when the file is absent (the caller must then supply an oracle).
+(define (perf:target-baseline path)
+  (let ((text (perf:read-text path)))
+    (if (string=? text "")
+        #f
+        (let ((v (try (json-parse text) (catch (e) #f))))
+          (if (hash? v) v #f)))))
+
+; An oracle over the recorded stdout: the kernel call must print the
+; same bytes. The input is ignored (the target command is fixed); the
+; generated spec uses one fixed input so the checksum is meaningful.
+(define (perf:stdout-oracle expected)
+  (lambda (ignored) expected))
+
+; One fixed input: the target command takes no runtime input from the
+; runtime; the "input" is the placeholder the worker passes through.
+(define (perf:cmd-inputs)
+  (lambda (n) (list 'cmd)))

@@ -293,7 +293,31 @@ def main():
                        capture_output=True, text=True, timeout=60)
     check("missing --build is exit 2", r.returncode == 2, "rc=%s %s" % (r.returncode, r.stderr[:300]))
 
-    # 7. the temp copy is gone and the project is untouched
+    # 7. a target that never finishes: exit 3, the timeout is named
+    hang = tmp / "hang.sh"
+    hang.write_text("#!/bin/sh\nsleep 30\n")
+    hang.chmod(0o755)
+    hang_project = tmp / "hang-project"
+    hang_project.mkdir()
+    (hang_project / "prog.sh").write_text("#!/bin/sh\nsleep 30\n")
+    (hang_project / "prog.sh").chmod(0o755)
+    hang_patch = tmp / "hang.diff"
+    hang_patch.write_text("--- a/prog.sh\n+++ b/prog.sh\n@@ -1 +1 @@\n-#!/bin/sh\n+#!/bin/sh\n")
+    r = subprocess.run([sys.executable, str(VERIFY), "--patch", str(hang_patch),
+                        "--build", "cp prog.sh prog2.sh",
+                        "--cmd", "./prog2.sh", "--dir", str(hang_project),
+                        "--timeout", "2", "--json"],
+                       capture_output=True, text=True, timeout=120)
+    try:
+        doc = json.loads(r.stdout)
+    except Exception:
+        doc = {}
+    check("a target that hangs is exit 3 with a fix", r.returncode == 3
+          and doc.get("exit_reason") in ("timeout", "cmd-failed")
+          and "fix" in doc,
+          "rc=%s out=%s err=%s" % (r.returncode, r.stdout[:600], r.stderr[:400]))
+
+    # 8. the temp copy is gone and the project is untouched
     r = run_verify(project, good, build_cmd, run_cmd)
     try:
         workdir = json.loads(r.stdout).get("artifacts", {}).get("workdir")

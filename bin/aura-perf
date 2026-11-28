@@ -207,18 +207,31 @@ esac
 # where artifacts land (default: the caller's cwd).
 autotune_json=0
 autotune_out=""
+autotune_target=""
+autotune_cmd=""
 if [ "$cmd" = "autotune" ] || [ "$cmd" = "run" ]; then
   rest=""
   for a in "$@"; do
     case "$a" in
       --json) autotune_json=1 ;;
       --out) autotune_out="__next__" ;;
+      --target) autotune_target="__next__" ;;
+      --cmd) autotune_cmd="__next__" ;;
       *)
         if [ "$autotune_out" = "__next__" ]; then autotune_out=$a
+        elif [ "$autotune_target" = "__next__" ]; then autotune_target=$a
+        elif [ "$autotune_cmd" = "__next__" ]; then autotune_cmd=$a
         else rest="$rest \"$a\""; fi ;;
     esac
   done
   eval "set -- $rest"
+  # aura-perf#52: `autotune --target FILE --cmd '…'` is the generated-spec
+  # path: the spec is written for you and the closed loop runs.
+  if [ -n "$autotune_target" ]; then
+    set -- --target "$autotune_target" --cmd "$autotune_cmd" ${autotune_out:+--out "$autotune_out"}
+    if [ "$autotune_json" -eq 1 ]; then set -- "$@" --json; fi
+    exec python3 "$ROOT/scripts/fix.py" "$@"
+  fi
 fi
 
 case "$cmd" in

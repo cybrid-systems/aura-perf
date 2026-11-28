@@ -78,6 +78,7 @@ data="$out/perf.data"
 report="$out/profile.txt"
 rm -f "$data"
 workload_exit=""
+wall_ms=""
 
 # ── collect with the probed mode ────────────────────────────────────
 # shellcheck disable=SC2086
@@ -95,7 +96,10 @@ else
   # the window (aura-perf#35). Data presence is the criterion; the exit
   # rides the report as workload_exit. 124 is timeout's own code.
   rc=0
+  t0=$(date +%s%N)
   timeout "$seconds" "$perf" record -F 999 $cgflags -e "$event" -o "$data" -- "$@" >"$out/perf-record.log" 2>&1 || rc=$?
+  t1=$(date +%s%N)
+  wall_ms=$(( (t1 - t0) / 1000000 ))
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
     workload_exit=$rc
   fi
@@ -155,10 +159,10 @@ python3 "$here/symbolize.py" "$perf" "$data" "$symjson" ${exe:+--exe "$exe"} >/d
 
 # ── one machine-readable envelope (aura-perf#46) ────────────────────
 python3 - "$out/profile.json" "$report" "$data" "${pid:-}" "$seconds" "$command_line" \
-    "$workload_exit" "$out/probe.json" "$symjson" "$here" <<'PY'
+    "$workload_exit" "$out/probe.json" "$symjson" "$here" "$wall_ms" <<'PY'
 import json, sys
 from pathlib import Path
-dest, report, data, pid, seconds, cmd, wexit, probef, symf, here = sys.argv[1:11]
+dest, report, data, pid, seconds, cmd, wexit, probef, symf, here, wall = sys.argv[1:12]
 sys.path.insert(0, here)
 from aura_perf_json import envelope
 probe = json.loads(Path(probef).read_text())
@@ -179,6 +183,7 @@ doc = envelope("native-profile", ok=ok,
                           "symbols": symf},
                pid=pid or None, seconds=int(seconds), command=cmd,
                workload_exit=int(wexit) if wexit else None,
+               wall_ms=int(wall) if wall else None,
                environment={"perf": probe.get("perf"), "profile_mode": probe.get("mode"),
                             "event": probe.get("event"), "callgraph": probe.get("callgraph"),
                             "degraded": probe.get("degraded", True),

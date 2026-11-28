@@ -159,6 +159,15 @@ def main():
             adapter = json.loads(tout)
         except Exception:
             adapter = None
+        # A system-level question is answered by the USE method: CPU,
+        # memory, IO and scheduler pressure come from /proc and need no
+        # permission. The conclusion comes first; the privileged
+        # samplers come with the command that enables them.
+        if adapter is not None:
+            urc, uout, uerr = run([str(ROOT / "bin" / "aura-perf"), "use"],
+                                   timeout=60)
+            adapter["use"] = {"ok": urc == 0, "output": uout[-4000:],
+                              "error": uerr[-500:]}
 
     # 3+4. classify + hypotheses in the Aura rule libraries
     ch = classify_and_hypothesize(rows, plt, cmdstr, baseline)

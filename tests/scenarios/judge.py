@@ -92,6 +92,23 @@ def judge(name, workdir=None):
                 "mode": doc.get("environment", {}).get("profile_mode"),
                 "reason": "" if met else "intend-unmet"}
 
+    # The system-level scenario: the USE conclusion and the privileged
+    # sources with their commands.
+    if "system_target" in e:
+        adapter = doc.get("adapter") or {}
+        use = adapter.get("use") or {}
+        needs = adapter.get("needs") or {}
+        ok = (doc.get("target", {}).get("type") == "system"
+              and bool(use.get("ok")) and use.get("output")
+              and any(k in needs for k in (e.get("needs_any") or [])))
+        return {"name": name, "verdict": "pass" if ok else "fail",
+                "seconds": secs,
+                "target_type": doc.get("target", {}).get("type"),
+                "use_ok": bool(use.get("ok")),
+                "needs": sorted(needs),
+                "reason": "" if ok else "the USE conclusion or the privileged "
+                                        "commands are missing"}
+
     bneck = doc.get("bottleneck", {})
     hyps = doc.get("hypotheses", [])
 

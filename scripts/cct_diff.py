@@ -238,6 +238,10 @@ def diff_documents(doc_a, doc_b, path_a, path_b):
     class_before = (hot_a["class"] if hot_a else "") or doc_class(doc_a)
     class_after = (hot_b["class"] if hot_b else "") or doc_class(doc_b)
     environment = doc_a.get("environment") or doc_b.get("environment") or {}
+    # The total time each run took, when the document carries it: the
+    # node shares say where the time went, the total says how much.
+    total_a = num(doc_a.get("wall_ms")) if doc_a.get("wall_ms") is not None else None
+    total_b = num(doc_b.get("wall_ms")) if doc_b.get("wall_ms") is not None else None
     doc = envelope("cct-diff", ok=True, exit_reason="ok",
                    artifacts={"before": path_a, "after": path_b},
                    environment=environment,
@@ -245,7 +249,12 @@ def diff_documents(doc_a, doc_b, path_a, path_b):
                    hot_before=hot_a["id"] if hot_a else None,
                    hot_after=hot_b["id"] if hot_b else None,
                    class_before=class_before or None,
-                   class_after=class_after or None)
+                   class_after=class_after or None,
+                   total_ms_before=total_a,
+                   total_ms_after=total_b,
+                   total_ms_delta=(tidy(total_b - total_a)
+                                   if total_a is not None and total_b is not None
+                                   else None))
     return doc
 
 

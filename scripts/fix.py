@@ -106,6 +106,8 @@ def main():
             goal = int("".join(c for c in args[i + 1] if c.isdigit()) or 30); i += 2
         elif a == "--json":
             as_json = True; i += 1
+        elif a == "--text":
+            as_json = False; i += 1
         else:
             print(f"fix: unknown flag {a}", file=sys.stderr)
             return 2
@@ -215,7 +217,7 @@ def generated_spec(spec, src, seed, outp, tr, oracle_lit, goal, budget):
 
 (define result
   (perf:autotune
-   (hash "seed-path" "{seed}"
+   (hash "seed-path" "{Path(seed).resolve()}"
          "worker" "{ROOT / 'lib/perf/worker/generic.aura'}"
          "target" "{tr["kernel"]}"
          "kernel" "{tr["kernel"]}"

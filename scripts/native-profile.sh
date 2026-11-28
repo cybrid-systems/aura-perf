@@ -1,77 +1,112 @@
 #!/bin/sh
 # Native profiling for any process, not just Aura targets.
 #
-#   aura-perf profile --pid PID [--seconds N] [--out DIR]
-#   aura-perf profile [--seconds N] [--out DIR] -- COMMAND [ARGS...]
+#   aura-perf profile --pid PID [--seconds N] [--out DIR] [--json]
+#   aura-perf profile [--seconds N] [--out DIR] [--json] -- COMMAND [ARGS...]
 #
-# Requires a usable perf (task-clock support, attach permission). No Aura
-# binary, no workspace, no LLM. The text report is out/profile.txt; the
-# raw perf data is out/perf.data.
+# Probes perf first (scripts/perf-probe.sh, shared with doctor) and
+# samples with the strongest mode this machine allows: call-graph
+# dwarf -> fp -> g -> none, event cycles -> cpu-clock (aura-perf#42).
+# The chosen mode, degradation and reason are in profile.json; nothing
+# is pretended. No Aura binary, no workspace, no LLM.
+#
+# Exit codes: 0 ok; 1 workload failed but data captured; 2 usage;
+# 3 perf unavailable/permission (fix command included).
 set -eu
 
+here=$(dirname "$0")
 seconds=10
 pid=""
 out="out"
+json=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --pid) pid=${2:-}; shift 2 ;;
     --seconds|-s) seconds=${2:-}; shift 2 ;;
     --out) out=${2:-}; shift 2 ;;
+    --json) json=1; shift ;;
+    --text) json=0; shift ;;
     --) shift; break ;;
     -h|--help)
-      sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     *) break ;;
   esac
 done
 
-case "$seconds" in ''|*[!0-9]*) echo "aura-perf profile: --seconds must be a positive integer" >&2; exit 2 ;; esac
-[ "$seconds" -gt 0 ] || { echo "aura-perf profile: --seconds must be positive" >&2; exit 2; }
+say() { [ "$json" -eq 1 ] || printf '%s\n' "$1"; }
+die() { # die CODE REASON MESSAGE [FIX]
+  if [ "$json" -eq 1 ]; then
+    python3 -c '
+import json, sys
+code, reason, msg, fix = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+doc = {"schema_version": 1, "kind": "native-profile", "ok": False,
+       "exit_reason": reason, "error": msg}
+if fix: doc["fix"] = fix
+print(json.dumps(doc, indent=2))
+' "$1" "$2" "$3" "${4:-}"
+  else
+    echo "aura-perf profile: $3" >&2
+    if [ -n "${4:-}" ]; then echo "fix: $4" >&2; fi
+  fi
+  exit "$1"
+}
 
-perf="${PERF_BIN:-}"
-if [ -z "$perf" ]; then
-  perf=$(sh "$(dirname "$0")/find-perf.sh" 2>/dev/null || true)
-fi
-[ -n "$perf" ] || { echo "aura-perf profile: no usable perf on this machine (PERF_BIN, linux-tools)" >&2; exit 1; }
+case "$seconds" in ''|*[!0-9]*) die 2 usage "--seconds must be a positive integer" ;; esac
+[ "$seconds" -gt 0 ] || die 2 usage "--seconds must be positive"
 
+# ── probe: the strongest sampling mode this machine allows ─────────
+probe=$(sh "$here/perf-probe.sh" "${PERF_BIN:-}" 2>/dev/null || true)
+[ -n "$probe" ] || probe='{"mode":"no-perf","reason":"no-perf"}'
 mkdir -p "$out"
+printf '%s\n' "$probe" > "$out/probe.json"
+perf=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("perf",""))')
+mode=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("mode",""))')
+case "$mode" in
+  no-perf) die 3 no-perf "no usable perf on this machine" "aura-perf doctor --install" ;;
+  unavailable)
+    reason=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason","record-failed"))')
+    fix=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("fix","aura-perf doctor"))')
+    die 3 "$reason" "perf record unavailable on this machine ($reason)" "$fix" ;;
+esac
+event=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("event","cpu-clock"))')
+cgflags=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("cgflags",""))')
+degraded=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("degraded",True)).lower())')
+say "profile-mode=$mode event=$event degraded=$degraded"
+
 data="$out/perf.data"
 report="$out/profile.txt"
 rm -f "$data"
 workload_exit=""
 
-# Collect. A PID is the useful mode for a server (redis-server, postgres,
-# a game core); a command is useful for a batch job that exits.
+# ── collect with the probed mode ────────────────────────────────────
+# shellcheck disable=SC2086
 if [ -n "$pid" ]; then
-  [ -r "/proc/$pid" ] || { echo "aura-perf profile: no such pid: $pid" >&2; exit 1; }
+  [ -r "/proc/$pid" ] || die 2 usage "no such pid: $pid"
   command_line=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
-  if ! "$perf" record -F 999 -g -p "$pid" -o "$data" -- sleep "$seconds" >"$out/perf-record.log" 2>&1; then
-    echo "aura-perf profile: perf record failed" >&2
+  if ! "$perf" record -F 999 $cgflags -e "$event" -p "$pid" -o "$data" -- sleep "$seconds" >"$out/perf-record.log" 2>&1; then
     tail -20 "$out/perf-record.log" >&2 || true
-    exit 1
+    die 3 record-failed "perf record failed" "aura-perf doctor"
   fi
 else
-  [ $# -gt 0 ] || { echo "aura-perf profile: give --pid PID or -- COMMAND" >&2; exit 2; }
+  [ $# -gt 0 ] || die 2 usage "give --pid PID or -- COMMAND"
   command_line="$*"
   # perf record propagates the command's exit code when it ends before
-  # the window (a benchmark assertion, a server error exit). That is not
-  # a perf failure: the samples already on disk are the evidence, and
-  # the report is written for them. 124 is timeout's own code: the
-  # window ended while the command was still running.
+  # the window (aura-perf#35). Data presence is the criterion; the exit
+  # rides the report as workload_exit. 124 is timeout's own code.
   rc=0
-  timeout "$seconds" "$perf" record -F 999 -g -o "$data" -- "$@" >"$out/perf-record.log" 2>&1 || rc=$?
+  timeout "$seconds" "$perf" record -F 999 $cgflags -e "$event" -o "$data" -- "$@" >"$out/perf-record.log" 2>&1 || rc=$?
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
     workload_exit=$rc
   fi
 fi
 
 if [ ! -s "$data" ]; then
-  echo "aura-perf profile: perf produced no samples" >&2
   tail -20 "$out/perf-record.log" >&2 || true
-  exit 1
+  die 3 no-samples "perf produced no samples" "aura-perf doctor"
 fi
 if [ -n "$workload_exit" ]; then
-  echo "aura-perf profile: note: workload exited rc=$workload_exit before the window ended" >&2
+  say "note: workload exited rc=$workload_exit before the window ended"
 fi
 
 # Optional counters. Unsupported PMU events are reported, never invented.
@@ -86,6 +121,7 @@ fi
   printf 'command: %s\n' "$command_line"
   printf 'seconds: %s\n' "$seconds"
   printf 'perf: %s\n' "$perf"
+  printf 'profile-mode: %s event=%s degraded=%s\n' "$mode" "$event" "$degraded"
   if [ -n "$workload_exit" ]; then
     printf 'workload-exit: %s\n' "$workload_exit"
   fi
@@ -104,25 +140,62 @@ fi
   fi
 } > "$report"
 
-# A tiny machine-readable view for agents; Python is already required by
-# the pinned installer.
-python3 - "$report" "$out/profile.json" "$data" "${pid:-}" "$seconds" "$command_line" "$workload_exit" <<'PY'
-import json, re, sys
-report, dest, data, pid, seconds, cmd, wexit = sys.argv[1:8]
-top = []
-for line in open(report, encoding="utf-8", errors="replace"):
-    m = re.match(r"\s*([0-9.]+)%\s+(?:\[[^\]]+\]\s+)?(.*?)\s{2,}.*$", line)
-    if m:
-        top.append({"overhead_pct": float(m.group(1)), "symbol": m.group(2).strip()})
-        if len(top) >= 20:
-            break
-json.dump({"kind": "native-profile", "pid": pid or None, "seconds": int(seconds),
-           "command": cmd, "data": data, "report": report,
-           "workload_exit": int(wexit) if wexit else None, "top": top},
-          open(dest, "w", encoding="utf-8"), indent=2)
+# ── symbolize: dso/symbol/addr/file:line/inline (aura-perf#48) ───────
+exe=""
+if [ -z "$pid" ] && [ $# -gt 0 ]; then
+  case "$1" in
+    /*) if [ -x "$1" ]; then exe=$1; fi ;;
+    *) p=$(command -v "$1" 2>/dev/null || true)
+       if [ -n "$p" ] && [ -x "$p" ]; then exe=$p; fi ;;
+  esac
+fi
+symjson="$out/symbols.json"
+python3 "$here/symbolize.py" "$perf" "$data" "$symjson" ${exe:+--exe "$exe"} >/dev/null 2>&1 || \
+  printf '{"rows":[],"unknowns":["symbolize-failed"],"plt_calls":[]}\n' > "$symjson"
+
+# ── one machine-readable envelope (aura-perf#46) ────────────────────
+python3 - "$out/profile.json" "$report" "$data" "${pid:-}" "$seconds" "$command_line" \
+    "$workload_exit" "$out/probe.json" "$symjson" "$here" <<'PY'
+import json, sys
+from pathlib import Path
+dest, report, data, pid, seconds, cmd, wexit, probef, symf, here = sys.argv[1:11]
+sys.path.insert(0, here)
+from aura_perf_json import envelope
+probe = json.loads(Path(probef).read_text())
+sym = json.loads(Path(symf).read_text())
+top = sym.get("rows") or []
+if not top:  # symbolizer gave nothing: keep the plain symbol table
+    import re
+    for line in open(report, encoding="utf-8", errors="replace"):
+        m = re.match(r"\s*([0-9.]+)%\s+(?:\[[^\]]+\]\s+)?(.*?)\s{2,}.*$", line)
+        if m:
+            top.append({"overhead_pct": float(m.group(1)), "symbol": m.group(2).strip()})
+            if len(top) >= 20:
+                break
+ok = wexit == ""
+doc = envelope("native-profile", ok=ok,
+               exit_reason="ok" if ok else "workload-exit",
+               artifacts={"report": report, "data": data, "probe": probef,
+                          "symbols": symf},
+               pid=pid or None, seconds=int(seconds), command=cmd,
+               workload_exit=int(wexit) if wexit else None,
+               environment={"perf": probe.get("perf"), "profile_mode": probe.get("mode"),
+                            "event": probe.get("event"), "callgraph": probe.get("callgraph"),
+                            "degraded": probe.get("degraded", True),
+                            "degrade_reason": probe.get("reason") or None,
+                            "paranoid": probe.get("paranoid")},
+               top=top[:20], unknowns=sym.get("unknowns", []),
+               plt_calls=sym.get("plt_calls", []))
+Path(dest).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
 PY
 
-printf 'native-profile pid=%s seconds=%s\n' "${pid:-launched}" "$seconds"
-printf 'report: %s\n' "$report"
-printf 'json:   %s\n' "$out/profile.json"
-sed -n '/Top self symbols/,/DSO summary/p' "$report" | sed -n '2,12p'
+if [ "$json" -eq 1 ]; then
+  cat "$out/profile.json"
+else
+  printf 'native-profile pid=%s seconds=%s mode=%s\n' "${pid:-launched}" "$seconds" "$mode"
+  printf 'report: %s\n' "$report"
+  printf 'json:   %s\n' "$out/profile.json"
+  sed -n '/Top self symbols/,/DSO summary/p' "$report" | sed -n '2,12p'
+fi
+if [ -n "$workload_exit" ]; then exit 1; fi
+exit 0

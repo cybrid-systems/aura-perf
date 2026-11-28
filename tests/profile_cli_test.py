@@ -2,7 +2,9 @@
 """aura-perf profile launch-mode: a workload that exits non-zero before
 the window ends still gets its report (aura-perf#35). perf record
 propagates the command's exit code; the samples on disk are the
-evidence. A fake perf keeps this hermetic: no PMU, no permissions."""
+evidence. A fake perf keeps this hermetic: no PMU, no permissions.
+The stub answers the capability probe (record -- true) with success
+and writes data, so the degrade chain picks a mode (#42)."""
 import json
 import os
 import shutil
@@ -26,11 +28,14 @@ def fake_perf(tmp, mode):
     p.write_text("""#!/bin/sh
 out=""
 prev=""
+wl=0
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then out=$a; fi
+  if [ "$prev" = "--" ] && [ "$a" != "true" ]; then wl=1; fi
   prev=$a
 done
 case "$1" in
+  stat) exit 0 ;;
   record)
     if [ "%s" = "nodata" ]; then
       echo "perf: Permission denied" >&2
@@ -38,7 +43,8 @@ case "$1" in
     fi
     printf 'fake perf data\\n' > "$out"
     echo "[ perf record: Captured and wrote 0.025 MB $out (623 samples) ]" >&2
-    exit %s
+    if [ "$wl" = "1" ]; then exit %s; fi
+    exit 0
     ;;
   report)
     cat <<'EOF'
@@ -78,24 +84,25 @@ def main():
     # samples. The report and JSON must exist and carry workload_exit=3.
     out = tmp / "out-workload"
     r = run({"PERF_BIN": str(fake_perf(tmp, "workload"))},
-            ["--seconds", "5", "--out", str(out), "--", "true"])
-    check("workload exit keeps the report", r.returncode == 0
+            ["--seconds", "5", "--out", str(out), "--", "false"])
+    check("workload exit keeps the report", r.returncode == 1
           and (out / "profile.txt").is_file() and (out / "profile.json").is_file(),
           r.stdout + r.stderr)
-    check("exit is a note, not a failure",
-          "workload exited rc=3" in r.stderr and "perf record failed" not in r.stderr,
+    check("exit is a note, not a perf failure",
+          "workload exited rc=3" in r.stdout + r.stderr
+          and "perf record failed" not in r.stderr,
           r.stdout + r.stderr)
     if (out / "profile.json").is_file():
         doc = json.loads((out / "profile.json").read_text())
         check("json carries workload_exit", doc.get("workload_exit") == 3
-              and doc.get("kind") == "native-profile", json.dumps(doc))
+              and doc.get("kind") == "native-profile"
+              and doc.get("schema_version") == 1, json.dumps(doc))
     if (out / "profile.txt").is_file():
         check("text carries workload-exit",
               "workload-exit: 3" in (out / "profile.txt").read_text(),
               (out / "profile.txt").read_text())
 
-    # A clean exit (or the window's own timeout) keeps the old shape:
-    # no workload-exit line, workload_exit null.
+    # A clean exit keeps the old shape: workload_exit null, exit 0.
     out = tmp / "out-clean"
     r = run({"PERF_BIN": str(fake_perf(tmp, "clean"))},
             ["--seconds", "5", "--out", str(out), "--", "true"])
@@ -106,13 +113,11 @@ def main():
         check("clean exit has no workload_exit", doc.get("workload_exit") is None,
               json.dumps(doc))
 
-    # perf itself failed and produced no data: still fatal, with the
-    # record log as evidence.
+    # perf itself failed and produced no data: classified exit 3 (#46).
     out = tmp / "out-nodata"
     r = run({"PERF_BIN": str(fake_perf(tmp, "nodata"))},
             ["--seconds", "5", "--out", str(out), "--", "true"])
-    check("no samples is fatal", r.returncode == 1
-          and "perf produced no samples" in r.stderr
+    check("no samples is a tool failure", r.returncode == 3
           and not (out / "profile.json").exists(), r.stdout + r.stderr)
 
     shutil.rmtree(tmp, ignore_errors=True)

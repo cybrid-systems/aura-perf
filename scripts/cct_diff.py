@@ -158,6 +158,10 @@ def build_nodes(doc):
         return cct_nodes(base, doc_class), "cct"
     if isinstance(doc.get("top"), list):
         return row_nodes(doc["top"], doc.get("bottleneck")), "rows"
+    # The symbolizer's own document (out/symbols.json): the same row
+    # shape, under "rows".
+    if isinstance(doc.get("rows"), list):
+        return row_nodes(doc["rows"], doc.get("bottleneck")), "rows"
     evidence = doc.get("evidence")
     if isinstance(evidence, dict) and isinstance(evidence.get("top"), list):
         return row_nodes(evidence["top"], doc.get("bottleneck")), "rows"

@@ -26,26 +26,70 @@ def run(cmd, timeout=60):
         return 1, ""
 
 
+def num(value):
+    """A number; anything else counts as zero."""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return value
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_report(out):
+    rows = []
+    for line in out.splitlines():
+        m = re.match(r"\s*([0-9.]+)%\s+(.*)$", line)
+        if not m:
+            continue
+        pct = float(m.group(1))
+        parts = re.split(r"\s{2,}", m.group(2).strip())
+        dso = parts[0] if parts else ""
+        sym = re.sub(r"^\[[^\]]+\]\s*", "", parts[1] if len(parts) > 1 else "").strip()
+        src = parts[2] if len(parts) > 2 else ""
+        rows.append({"overhead_pct": pct, "dso": dso, "symbol": sym,
+                     "source": src or None})
+    return rows
+
+
 def report_rows(perf, data):
-    for sort in ("dso,symbol,srcline", "dso,symbol"):
+    """The rows, one per symbol.
+
+    The symbol view is the lossless one: perf's srcline sort splits a
+    symbol into one row per source line AND drops the samples it cannot
+    place on a line (measured: 15% of the overhead on a C++ binary).
+    So the rows come from the symbol sort, and the source lines are a
+    lookup on top (srcline_lines).
+    """
+    for sort in ("dso,symbol", "symbol"):
         rc, out = run([perf, "report", "--stdio", "-i", data, "-g", "none",
-                       "--no-children", "--sort", sort, "--percent-limit", "0.3"])
+                       "--no-children", "--sort", sort, "--percent-limit", "0.05"])
         if rc == 0 and out.strip():
-            rows = []
-            for line in out.splitlines():
-                m = re.match(r"\s*([0-9.]+)%\s+(.*)$", line)
-                if not m:
-                    continue
-                pct = float(m.group(1))
-                parts = re.split(r"\s{2,}", m.group(2).strip())
-                dso = parts[0] if parts else ""
-                sym = re.sub(r"^\[[^\]]+\]\s*", "", parts[1] if len(parts) > 1 else "").strip()
-                src = parts[2] if len(parts) > 2 else ""
-                rows.append({"overhead_pct": pct, "dso": dso, "symbol": sym,
-                             "source": src or None})
+            rows = _parse_report(out)
             if rows:
                 return rows, sort
     return [], None
+
+
+def srcline_lines(perf, data):
+    """symbol -> the source line perf attributes to it (best effort)."""
+    rc, out = run([perf, "report", "--stdio", "-i", data, "-g", "none",
+                   "--no-children", "--sort", "dso,symbol,srcline",
+                   "--percent-limit", "0.3"])
+    lines = {}
+    if rc != 0:
+        return lines
+    for r in _parse_report(out):
+        src = r.get("source") or ""
+        m = re.match(r"^(.*?):(\d+)$", src)
+        if not m or int(m.group(2)) <= 0:
+            continue
+        key = (r["dso"], r["symbol"])
+        if key not in lines:
+            lines[key] = (m.group(1), int(m.group(2)))
+    return lines
 
 
 def callers_of(perf, data):
@@ -108,6 +152,7 @@ def main():
         exe = sys.argv[sys.argv.index("--exe") + 1]
     rows, sort = report_rows(perf, data)
     callers = callers_of(perf, data)
+    srclines = srcline_lines(perf, data)
     unknowns = []
 
     hexre = re.compile(r"^0x[0-9a-f]+$")
@@ -119,10 +164,11 @@ def main():
         r["line"] = None
         r["inlined_into"] = []
         r["callers"] = []
-        src = r.get("source") or ""
-        m = re.match(r"^(.*?):(\d+)$", src)
-        if m and not src.startswith(sym + "+") and int(m.group(2)) > 0:
-            r["file"], r["line"] = m.group(1), int(m.group(2))
+        # The source line perf attributes to this symbol (best effort:
+        # the srcline view only sees the samples it can place on a line).
+        hit = srclines.get((r.get("dso") or "", sym))
+        if hit:
+            r["file"], r["line"] = hit
         if r["addr"] and exe:
             chain = addr2line_chain(exe, r["addr"])
             if chain:
@@ -172,6 +218,30 @@ def main():
         unknowns.append("libc-unresolved")
 
     plt = [r["symbol"].split("@")[0] for r in rows if "@plt" in (r["symbol"] or "")]
+
+    # One row per symbol. perf's srcline sort splits a C++ symbol into
+    # one row per source line, which makes "the hottest function" look
+    # like a dozen 2% rows and hides where the time actually is.
+    merged = {}
+    order = []
+    for r in rows:
+        key = (r.get("dso") or "", r.get("symbol") or "")
+        if key not in merged:
+            merged[key] = r
+            order.append(key)
+            continue
+        m = merged[key]
+        m["overhead_pct"] = round(num(m.get("overhead_pct")) + num(r.get("overhead_pct")), 4)
+        if m.get("file") is None and r.get("file") is not None:
+            m["file"], m["line"] = r.get("file"), r.get("line")
+        for n in (r.get("callers") or []):
+            if n not in (m.get("callers") or []):
+                m.setdefault("callers", []).append(n)
+        for n in (r.get("inlined_into") or []):
+            if n not in (m.get("inlined_into") or []):
+                m.setdefault("inlined_into", []).append(n)
+    rows = [merged[k] for k in order]
+    rows.sort(key=lambda r: -num(r.get("overhead_pct")))
 
     doc = {"rows": rows, "sort": sort, "unknowns": sorted(set(unknowns)),
            "plt_calls": plt, "exe": exe}

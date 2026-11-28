@@ -22,14 +22,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SYMBOLIZE = ROOT / "scripts" / "symbolize.py"
 
-# A `perf report --stdio --sort dso,symbol,srcline` excerpt.
-REPORT = """# Overhead  Shared Object  Symbol                  Source:Line
+# A `perf report --stdio --sort dso,symbol` excerpt: the lossless view.
+REPORT = """# Overhead  Shared Object  Symbol
+# ........  .................  ......................
+    35.14%  libc.so.6       [.] strcmp
+    14.00%  slow            [.] main
+     9.88%  libc.so.6       [.] strcmp
+     9.40%  slow            [.] strcmp@plt
+"""
+
+# The matching srcline view: where perf places each symbol.
+SRCLINE = """# Overhead  Shared Object  Symbol                  Source:Line
 # ........  .................  ......................  ................
     35.14%  libc.so.6       [.] strcmp              strcmp+172
     14.00%  slow            [.] main                slow.c:7
      9.88%  libc.so.6       [.] strcmp              strcmp+0
      9.40%  slow            [.] strcmp@plt          strcmp@plt+4
-     0.00%  slow            [.] 0x0000000000401120  slow.c:9
 """
 
 # The matching call-graph excerpt: the frames of one sample, outer
@@ -62,12 +70,13 @@ GRAPH = """    74.47%  [.] strcmp
                strcmp@plt
 """
 
-# A fake perf: it answers the two reports the symbolizer asks for.
+# A fake perf: it answers the three reports the symbolizer asks for.
 FAKE_PERF = """#!/bin/sh
 case "$1" in
   report)
     case "$*" in
       *srcline*) cat %s ;;
+      *graph*) cat %s ;;
       *) cat %s ;;
     esac
     exit 0 ;;
@@ -91,9 +100,11 @@ def main():
 
     tmp = Path(tempfile.mkdtemp(prefix="aura-perf-symbolize-"))
     (tmp / "report.txt").write_text(REPORT)
+    (tmp / "srcline.txt").write_text(SRCLINE)
     (tmp / "graph.txt").write_text(GRAPH)
     perf = tmp / "perf"
-    perf.write_text(FAKE_PERF % (tmp / "report.txt", tmp / "graph.txt"))
+    perf.write_text(FAKE_PERF % (tmp / "srcline.txt", tmp / "graph.txt",
+                                 tmp / "report.txt"))
     perf.chmod(0o755)
     out = tmp / "symbols.json"
     r = subprocess.run([sys.executable, str(SYMBOLIZE), str(perf), "data",

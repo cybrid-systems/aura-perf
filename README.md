@@ -141,6 +141,12 @@ to reports or `out/`.
 | `aura-perf` | `autotune` the built-in example |
 | `aura-perf autotune [spec]` | profile, mine, trial, gate |
 | `aura-perf recheck [spec]` | re-judge the saved round |
+| `aura-perf diagnose -- CMD` | bottleneck + location + class + hypotheses with verify commands |
+| `aura-perf fix --target FILE.aura --cmd '…'` | closed loop for an Aura target, no handwritten spec |
+| `aura-perf verify --patch p.diff --build '…' --cmd ./prog` | gate your own patch in an isolated copy |
+| `aura-perf diff A.json B.json` | compare two profile/diagnosis/evidence documents |
+| `aura-perf query FILE.json --hot N` | CCT queries over one document |
+| `aura-perf eval` | the one-sentence scenario regression set |
 | `aura-perf profile --pid PID` | native `perf` profile for any process |
 | `aura-perf sysinfo` | machine inventory |
 | `aura-perf check` | 1s CPU/disk/network/interrupt deltas |
@@ -179,6 +185,11 @@ to reports or `out/`.
 | `AURA_PERF_DOCTOR_GROUPS` | groups `doctor --install` may install (default: non-optional) |
 | `AURA_PERF_DIR` | `~/.local/share/aura-perf` for the curl installer |
 | `PREFIX` | `~/.local/bin` |
+| `AURA_PERF_STRICT_PIN` | unset; `1` refuses an Aura that is not the pinned build |
+| `AURA_PERF_VERBOSE` | unset; `1` prints the Aura runtime's own output (it goes to `out/aura.log` otherwise) |
+| `AURA_PERF_OUT` | unset; the directory the runtime writes its artifacts to |
 
-More: [`docs/capabilities.md`](docs/capabilities.md),
+More: [`AGENTS.md`](AGENTS.md) (the agent entry contract),
+[`docs/schema.md`](docs/schema.md) (the `--json` schema and exit codes),
+[`docs/capabilities.md`](docs/capabilities.md),
 [`docs/bus.md`](docs/bus.md), [`docs/roadmap.md`](docs/roadmap.md).

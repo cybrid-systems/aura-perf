@@ -570,6 +570,28 @@ Trial 在子进程的 `evo:trial` 里做，live 指纹不变；过门才在父�
 - **Warpline 等 trace**：另一种 CCT 采样源，填同一套 `perf:cct-*` 查询。
 - **跨运行的机器层负例**：同一次 autotune 里的负例已经按热点记住；机器建议还没有自己的跨次记忆。
 
+### 11. 一句话定位与闭环（`diagnose` / `fix` / `verify` / `diff` / `query` / `eval`）
+
+`aura-perf diagnose`（#47）把「为什么慢」变成一条命令：采样 → 符号化（#48）→ 分类（#49）→ 假设（#50）→ 一个 JSON。输出里 `bottleneck` 是根因（符号、文件、行、占比、类别、证据），`hypotheses[]` 每条带 `edit_site`（`file:line` 或函数）、`change`、`constraint`（可执行的行为约束）、`metric`（目标指标）、`verify`（可直接复制的验证命令）、`risk`。没有证据就不给行号：`unknowns[]` 会写 `no-debuginfo`、`libc-unresolved`、`python-frames-only`，并说明下一步该采什么。
+
+分类表在 `lib/perf/classify.aura`，专家可以加规则：`linear-scan`、`repeated-rescan`、`alloc-heavy`、`lock-contention`、`syscall/io-bound`、`cache-miss-bound`、`gc/runtime`、`unknown`。每条规则带证据与置信度；不匹配就是 `unknown`，不猜。
+
+`aura-perf fix --target FILE.aura --cmd 'aura FILE.aura'`（#52、#54）不需要手写 spec，也不需要 worker：运行时把目标源码变成可测的 seed（`display` 的值成为 oracle，目标自己的 define 仍然可 rebind），生成 `out/spec.generated.aura`（普通 spec，专家可以改完重跑 `aura-perf autotune out/spec.generated.aura`），然后跑完整的 KEEP/ROLLBACK 闭环。规则提议者给每个 define 一条 memoize 候选（门判对错），模型提议者（`LLM_*`）可以再加。
+
+`aura-perf verify --patch p.diff --build '…' --cmd ./slow`（#55）给非 Aura 目标一条闭环：补丁在**副本**里应用、编译、运行，输出一致且更快才是 KEEP；原目录一个字节都不动。
+
+`aura-perf diff A.json B.json` 与 `aura-perf query FILE.json --hot N|--subtree NODE|--callers SYM|--class C`（#53）把 CCT 的查询从 Aura 库搬到 CLI：两次 profile 的差异（节点增减、耗时变化、热点排名、类别变化）与常用查询，JSON 同一套 envelope。
+
+`aura-perf eval`（#57）跑 `tests/scenarios/` 的一句话场景集，报告成功率与 P50/P90。
+
+`aura-perf` 的机器可读输出统一成一个 envelope（#46）：`schema_version`、`kind`、`ok`、`exit_reason`、`aura`、`environment`、`artifacts`，schema 见 [schema.md](schema.md)。退出码：0 成功、1 目标失败但有数据、2 用法错误、3 工具/权限不可用（带 `fix`）、4 未达标。
+
+### 12. 受限环境里的降级链（#42、#43）
+
+`scripts/perf-probe.sh` 是唯一的探测点，`profile` 与 `doctor` 共用：调用链 `dwarf → fp → g → none`，事件 `cycles → cpu-clock`，逐级试到能用为止。选中的档位写在 `environment.profile_mode`、`event`、`callgraph` 里，`degraded=true` 表示不是最强档。全部不可用时按错误分类（`no-perf` / `paranoid` / `no-pmu` / `no-samples`），退出码 3，JSON 带 `fix` 命令。
+
+`doctor` 不再只读 sysctl：它跑的是 `profile` 真正会跑的那次采样，所以 `doctor` 的 `profile-mode` 就是 `profile` 的行为。`doctor --install` 打印的是**安装之后**的状态。
+
 ## 实施顺序
 
 1. 已做：目标程序的测量 → CCT → `perf:mine` → 策略基因 → protected 拒绝 → 并行 trial（每条 worldline 一棵 CCT）→ KEEP → 负例按位点 + profile 指纹 → intend 门。

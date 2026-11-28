@@ -78,6 +78,22 @@ aura-perf - an optimization runtime for agents
              AURA_PERF_BUS_WORKSPACE=N AURA_PERF_JUDGE_PCT=20 aura-perf judge
              AURA_PERF_JUDGE_APPLY=1 + AURA_PERF_JUDGE_AUTHORIZED=1
              also calls bus:keep / bus:rollback (attach-only)
+  diagnose   one command from target to bottleneck + location + class +
+             hypotheses with edit sites and verify commands (#47)
+             aura-perf diagnose [--seconds N] [--out DIR] [--json] -- CMD
+             aura-perf diagnose --pid PID [--seconds N] [--json]
+  fix        closed loop for an Aura target, no handwritten spec (#54):
+             generate spec, trial, gate, KEEP/ROLLBACK until intend met
+             aura-perf fix --target FILE.aura --cmd 'aura FILE.aura' [--json]
+  verify     gate a patch YOU wrote on a non-Aura target in an isolated
+             copy (#55): output unchanged + faster = KEEP
+             aura-perf verify --patch p.diff --build 'gcc …' --cmd ./slow
+  diff       compare two profile/diagnosis/evidence JSONs (#53)
+             aura-perf diff A.json B.json [--json]
+  query      CCT queries over one profile/evidence JSON (#53)
+             aura-perf query FILE.json --hot N | --subtree NODE | --callers SYM
+  eval       run the one-sentence scenario regression set (#57)
+             aura-perf eval [--json] [--only NAME]
   doctor     which evidence sources this machine can give, what is missing,
              and the exact install / permission command.  --install runs the
              missing package groups after a sudo -n precheck (never a prompt); --strict
@@ -88,6 +104,13 @@ aura-perf - an optimization runtime for agents
   help       this text
   install    install the pinned Aura nightly if needed, then link this
              command into ~/.local/bin (or $PREFIX/bin)
+
+Exit codes (all verbs; docs/schema.md):
+  0 success; 1 workload failed but data captured; 2 usage;
+  3 tool/permission unavailable (JSON carries fix); 4 intend unmet.
+--json prints one envelope on stdout (schema_version, kind, ok,
+exit_reason, aura, environment, artifacts). out/ lands in the caller's
+directory (--out DIR). Agent entry contract: AGENTS.md.
 
 Environment:
   AURA_BIN        the aura executable (default: the installed nightly,
@@ -216,6 +239,35 @@ case "$cmd" in
     fi
     exec sh "$ROOT/scripts/native-profile.sh" "$@"
     ;;
+  diagnose)
+    # aura-perf#47: profile -> symbolize -> classify -> hypotheses.
+    # Needs no Aura for sampling; the rule libraries use it when present.
+    if A=$(aura_bin 2>/dev/null); then
+      c=$("$A" --version 2>/dev/null | sed -n 's/.*(\([0-9a-f][0-9a-f]*\)).*/\1/p')
+      if [ -n "$c" ]; then export AURA_PERF_AURA_COMMIT="$c"; fi
+      export AURA_BIN="$A"
+    fi
+    exec python3 "$ROOT/scripts/diagnose.py" "$@"
+    ;;
+  fix)
+    # aura-perf#52/#54: generate the spec, run the closed loop.
+    if A=$(aura_bin 2>/dev/null); then
+      export AURA_BIN="$A"
+    fi
+    exec python3 "$ROOT/scripts/fix.py" "$@"
+    ;;
+  diff|query)
+    # aura-perf#53: compare two CCT documents, or query one.
+    exec python3 "$ROOT/scripts/cct_diff.py" "$cmd" "$@"
+    ;;
+  verify)
+    # aura-perf#55: gate a patch the user wrote, in an isolated copy.
+    exec python3 "$ROOT/scripts/verify.py" "$@"
+    ;;
+  eval)
+    # aura-perf#57: the one-sentence scenario regression set.
+    exec python3 "$ROOT/scripts/scenarios_run.py" "$@"
+    ;;
 esac
 
 AURA=$(aura_bin) || {
@@ -266,27 +318,71 @@ AURA_PERF_WORKER="$ROOT/examples/sum-scan/worker.aura"
 export AURA_PERF_WORKER
 export AURA_SANDBOX=off
 
+# aura-perf#46: run one autotune, map the exit to the shared table
+# (0 met, 4 unmet, other = runtime failure), and with --json print one
+# envelope built from out/summary.json. Runtime noise goes to
+# out/aura.log unless AURA_PERF_VERBOSE=1.
+run_autotune() {
+  prog=$1
+  log="$AURA_PERF_OUT/aura.log"
+  rc=0
+  if [ "${AURA_PERF_VERBOSE:-}" = "1" ]; then
+    "$AURA" --preset dev --grant exec "$prog" || rc=$?
+  else
+    "$AURA" --preset dev --grant exec "$prog" >"$log" 2>&1 || rc=$?
+  fi
+  # The verdict is the truth: an unmet intend is exit 4 even when the
+  # spec's own exit code says 1. A met intend is 0.
+  if [ -f "$AURA_PERF_OUT/report.txt" ]; then
+    if head -n 1 "$AURA_PERF_OUT/report.txt" | grep -q 'intend-met=1\(\s\|$\)'; then
+      rc=0
+    elif head -n 1 "$AURA_PERF_OUT/report.txt" | grep -q 'intend-met=0'; then
+      rc=4
+    fi
+  fi
+  if [ "$autotune_json" -eq 1 ]; then
+    python3 "$ROOT/scripts/autotune_json.py" "$AURA_PERF_OUT" "$rc"
+  elif [ "${AURA_PERF_VERBOSE:-}" != "1" ] && [ -f "$AURA_PERF_OUT/report.txt" ]; then
+    cat "$AURA_PERF_OUT/report.txt"
+  fi
+  exit "$rc"
+}
+
 case "$cmd" in
   autotune|run)
     if [ -z "${PERF_BIN:-}" ]; then
       PERF_BIN="$(sh "$ROOT/scripts/find-perf.sh" 2>/dev/null || true)"
       if [ -n "$PERF_BIN" ]; then export PERF_BIN; fi
     fi
+    # aura-perf#46: --out DIR (default out/ in the caller's cwd).
+    outdir=${autotune_out:-out}
+    case "$outdir" in /*) ;; *) outdir="$PWD/$outdir" ;; esac
     if [ -n "$spec" ]; then
       # An external project: stay in the caller's directory, so the spec
       # can name the target program's own files.
       [ -f "$spec" ] || {
         echo "aura-perf: no such spec: $spec" >&2
-        exit 1
+        exit 2
       }
-      mkdir -p out
-      export AURA_EVO_LOG="${AURA_EVO_LOG:-$PWD/out/evo.jsonl}"
-      exec "$AURA" --preset dev --grant exec "$spec"
+      mkdir -p "$outdir"
+      # The spec's own out-dir wins when it names one; keep the wrapper
+      # looking at the same directory the runtime writes.
+      specout=$(sed -n 's/.*"out-dir"[[:space:]]*"\([^"]*\)".*/\1/p' "$spec" | head -1)
+      if [ -n "$specout" ]; then
+        case "$specout" in /*) outdir=$specout ;; *) outdir="$PWD/$specout" ;; esac
+        mkdir -p "$outdir"
+      fi
+      export AURA_PERF_OUT="$outdir"
+      export AURA_EVO_LOG="${AURA_EVO_LOG:-$outdir/evo.jsonl}"
+      run_autotune "$spec"
     fi
+    # The demo's relative paths resolve inside the repo; the runtime
+    # writes to AURA_PERF_OUT (absolute) in the caller's cwd.
+    mkdir -p "$outdir/jobs" "$outdir/trials"
+    export AURA_PERF_OUT="$outdir"
+    export AURA_EVO_LOG="${AURA_EVO_LOG:-$outdir/evo.jsonl}"
     cd "$ROOT"
-    mkdir -p out/jobs out/trials
-    export AURA_EVO_LOG="${AURA_EVO_LOG:-$PWD/out/evo.jsonl}"
-    exec "$AURA" --preset dev --grant exec examples/sum-scan/main.aura
+    run_autotune examples/sum-scan/main.aura
     ;;
   recheck)
     if [ -n "$spec" ]; then
@@ -341,11 +437,14 @@ case "$cmd" in
     ;;
   doctor)
     cd "$ROOT"
-    case "${1:-}" in
-      --install) export AURA_PERF_DOCTOR_EXEC=1 ;;
-      --strict) export AURA_PERF_DOCTOR_STRICT=1 ;;
-      --install-strict) export AURA_PERF_DOCTOR_EXEC=1 AURA_PERF_DOCTOR_STRICT=1 ;;
-    esac
+    for a in "$@"; do
+      case "$a" in
+        --install) export AURA_PERF_DOCTOR_EXEC=1 ;;
+        --strict) export AURA_PERF_DOCTOR_STRICT=1 ;;
+        --install-strict) export AURA_PERF_DOCTOR_EXEC=1 AURA_PERF_DOCTOR_STRICT=1 ;;
+        --json) export AURA_PERF_DOCTOR_JSON=1 ;;
+      esac
+    done
     exec "$AURA" --preset dev --grant exec "$ROOT/scripts/doctor.aura"
     ;;
   test)
@@ -382,6 +481,13 @@ case "$cmd" in
     cachestat_cli_rc=0
     bcchist_cli_rc=0
     profile_cli_rc=0
+    profile_degrade_rc=0
+    agents_doc_rc=0
+    aura_pin_rc=0
+    exit_codes_rc=0
+    cct_diff_rc=0
+    verify_rc=0
+    target_type_rc=0
     joint_rc=0
     if command -v python3 >/dev/null 2>&1; then
       python3 tests/bus_linger_test.py
@@ -461,6 +567,28 @@ case "$cmd" in
       # ends keeps its sampled report; workload_exit rides the JSON.
       python3 tests/profile_cli_test.py
       profile_cli_rc=$?
+      # aura-perf#42: the degrade chain level by level, and the
+      # classified failure exits, with fake perf scripts.
+      python3 tests/profile_degrade_test.py
+      profile_degrade_rc=$?
+      # aura-perf#45: AGENTS.md and the skill only name real verbs.
+      python3 tests/agents_doc_test.py
+      agents_doc_rc=$?
+      # aura-perf#44: pinned / other / strict / no-Aura.
+      python3 tests/aura_pin_test.py
+      aura_pin_rc=$?
+      # aura-perf#46: the exit-code table, 0/1/2/3/4.
+      python3 tests/exit_codes_test.py
+      exit_codes_rc=$?
+      # aura-perf#53: diff and query over the CCT documents.
+      python3 tests/cct_diff_test.py
+      cct_diff_rc=$?
+      # aura-perf#55: a patch gated in an isolated copy.
+      python3 tests/verify_test.py
+      verify_rc=$?
+      # aura-perf#56: the target-type adapters.
+      python3 tests/target_type_test.py
+      target_type_rc=$?
     fi
     set -e
     if [ "$rc" -ne 0 ]; then
@@ -542,6 +670,27 @@ case "$cmd" in
     fi
     if [ "$profile_cli_rc" -ne 0 ]; then
       exit "$profile_cli_rc"
+    fi
+    if [ "$profile_degrade_rc" -ne 0 ]; then
+      exit "$profile_degrade_rc"
+    fi
+    if [ "$agents_doc_rc" -ne 0 ]; then
+      exit "$agents_doc_rc"
+    fi
+    if [ "$aura_pin_rc" -ne 0 ]; then
+      exit "$aura_pin_rc"
+    fi
+    if [ "$exit_codes_rc" -ne 0 ]; then
+      exit "$exit_codes_rc"
+    fi
+    if [ "$cct_diff_rc" -ne 0 ]; then
+      exit "$cct_diff_rc"
+    fi
+    if [ "$verify_rc" -ne 0 ]; then
+      exit "$verify_rc"
+    fi
+    if [ "$target_type_rc" -ne 0 ]; then
+      exit "$target_type_rc"
     fi
     exit "$exit_rc"
     ;;

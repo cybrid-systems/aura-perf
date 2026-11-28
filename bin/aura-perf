@@ -180,6 +180,24 @@ case "$cmd" in
     ;;
 esac
 
+# aura-perf#46: --json prints one envelope on stdout; --out DIR chooses
+# where artifacts land (default: the caller's cwd).
+autotune_json=0
+autotune_out=""
+if [ "$cmd" = "autotune" ] || [ "$cmd" = "run" ]; then
+  rest=""
+  for a in "$@"; do
+    case "$a" in
+      --json) autotune_json=1 ;;
+      --out) autotune_out="__next__" ;;
+      *)
+        if [ "$autotune_out" = "__next__" ]; then autotune_out=$a
+        else rest="$rest \"$a\""; fi ;;
+    esac
+  done
+  eval "set -- $rest"
+fi
+
 case "$cmd" in
   help|-h|--help)
     usage
@@ -190,6 +208,12 @@ case "$cmd" in
     exit 0
     ;;
   profile)
+    # aura-perf#44: record the Aura this checkout would use, when one
+    # exists; profile itself needs no Aura.
+    if A=$(aura_bin 2>/dev/null); then
+      c=$("$A" --version 2>/dev/null | sed -n 's/.*(\([0-9a-f][0-9a-f]*\)).*/\1/p')
+      if [ -n "$c" ]; then export AURA_PERF_AURA_COMMIT="$c"; fi
+    fi
     exec sh "$ROOT/scripts/native-profile.sh" "$@"
     ;;
 esac
@@ -199,6 +223,36 @@ AURA=$(aura_bin) || {
   exit 1
 }
 export AURA_BIN="$AURA"
+export AURA_PERF_ROOT="$ROOT"
+
+# ── aura-perf#44: which Aura is this, and is it the pinned build? ────
+# Every verb that needs Aura records the commit; a non-pinned build is
+# warned once on stderr and marked pinned=false in the JSON outputs.
+# AURA_PERF_STRICT_PIN=1 refuses to run on anything but the pin.
+aura_version_check() {
+  ver=$("$AURA" --version 2>/dev/null || true)
+  commit=$(printf '%s' "$ver" | sed -n 's/.*(\([0-9a-f][0-9a-f]*\)).*/\1/p')
+  if [ -n "$commit" ]; then
+    export AURA_PERF_AURA_COMMIT="$commit"
+  fi
+  pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["aura"]["commit_sha"])' "$ROOT/baseline/aura-baseline.json" 2>/dev/null || true)
+  if [ -n "$pin" ]; then export AURA_PERF_AURA_PIN="$pin"; fi
+  if [ -n "$pin" ] && [ -n "$commit" ]; then
+    case "$commit" in
+      "$pin"*) return 0 ;;
+    esac
+    case "$pin" in
+      "$commit"*) return 0 ;;
+    esac
+    if [ "${AURA_PERF_STRICT_PIN:-}" = "1" ]; then
+      echo "aura-perf: Aura $commit is not the pinned build $pin; run 'aura-perf install' (AURA_PERF_STRICT_PIN=1)" >&2
+      exit 3
+    fi
+    echo "aura-perf: warning: Aura $commit is not the pinned build $pin; gates may differ (aura-perf install)" >&2
+  fi
+  return 0
+}
+aura_version_check
 # A source build keeps std/ in <repo>/lib; a release package in <prefix>/lib.
 if [ -z "${AURA_PATH:-}" ]; then
   lib=$(dirname "$(dirname "$AURA")")/lib

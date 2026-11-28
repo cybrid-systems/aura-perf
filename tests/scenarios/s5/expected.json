@@ -1,0 +1,1 @@
+{"request": "这个 Aura 程序为什么慢，一句话优化掉", "verb": "fix", "args": ["--target", "grid.aura", "--cmd", "aura grid.aura", "--goal", "30"], "budget_seconds": 180, "expect": {"intend_met": 1}, "notes": "fix generates the spec (no handwritten spec or worker) and runs the closed loop; the verdict must be intend-met=1."}

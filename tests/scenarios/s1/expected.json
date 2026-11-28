@@ -1,0 +1,1 @@
+{"request": "帮我看看 ./slow 为什么慢", "verb": "diagnose", "args": ["--seconds", "5", "--", "./slow"], "budget_seconds": 60, "expect": {"symbol": "find", "file": "slow.c", "line": 7, "class": "linear-scan", "hypothesis_id": "hash-the-lookup"}, "line_optional": false, "notes": "function-level must hit find; line-level must hit slow.c:7 when built with -g (the build script does)."}

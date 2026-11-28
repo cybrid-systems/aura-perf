@@ -1,0 +1,1 @@
+{"request": "在干净环境里装好 aura-perf", "verb": "install", "args": [], "budget_seconds": 120, "expect": {"exit_code": 0}, "notes": "installs the pinned nightly into a temp HOME and links the command; the exit code is the verdict."}

@@ -47,6 +47,12 @@ jobs:
           fi
       - name: Parser, query, proposer, gate, CCT, and exit-code tests
         run: ./run.sh test
+      - name: Agent entry contract (AGENTS.md verbs match help)
+        run: python3 tests/agents_doc_test.py
+      - name: Profile degrade chain and classified exits (fake perf)
+        run: python3 tests/profile_degrade_test.py
+      - name: One-sentence scenario set (success rate and timings)
+        run: python3 scripts/scenarios_run.py --min-pass-rate 80 --max-p90 120
       - name: Autotune the sum-scan target
         run: ./run.sh autotune
         env:

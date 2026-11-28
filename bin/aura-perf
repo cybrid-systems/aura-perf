@@ -489,6 +489,7 @@ case "$cmd" in
     verify_rc=0
     verify_s1_rc=0
     target_type_rc=0
+    symbolize_rc=0
     joint_rc=0
     if command -v python3 >/dev/null 2>&1; then
       python3 tests/bus_linger_test.py
@@ -593,6 +594,9 @@ case "$cmd" in
       # aura-perf#56: the target-type adapters.
       python3 tests/target_type_test.py
       target_type_rc=$?
+      # aura-perf#48: the symbolizer against a fixed perf report sample.
+      python3 tests/symbolize_test.py
+      symbolize_rc=$?
     fi
     set -e
     if [ "$rc" -ne 0 ]; then
@@ -698,6 +702,9 @@ case "$cmd" in
     fi
     if [ "$target_type_rc" -ne 0 ]; then
       exit "$target_type_rc"
+    fi
+    if [ "$symbolize_rc" -ne 0 ]; then
+      exit "$symbolize_rc"
     fi
     exit "$exit_rc"
     ;;

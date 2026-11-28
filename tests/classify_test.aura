@@ -1,0 +1,49 @@
+; aura-perf#49: the classification table fires on evidence, and says
+; unknown when nothing matches. Rows are the symbolizer's shape.
+(require "lib/perf/classify" all:)
+
+(define (row sym dso pct . rest)
+  (let ((h (hash "symbol" sym "dso" dso "overhead_pct" pct)))
+    (let loop ((xs rest))
+      (if (null? xs)
+          h
+          (begin (hash-set! h (car xs) (car (cdr xs)))
+                 (loop (cdr (cdr xs))))))))
+
+; S1 shape: libc strcmp dominates, target calls it through the PLT.
+(define s1-rows
+  (list (row "strcmp" "libc.so.6" 35.7)
+        (row "main" "slow" 13.8 "file" "slow.c" "line" 7
+             "inlined_into" (list "add" "find"))
+        (row "strcmp" "libc.so.6" 10.1)
+        (row "strcmp@plt" "slow" 9.8)))
+(define s1 (perf:classify s1-rows (list "strcmp")))
+
+; S2 shape: a split helper with an inlined line_col rescan.
+(define s2-rows
+  (list (row "split_oneshot_forms(std::string const&)" "aura" 98.3
+             "inlined_into" (list "line_col_at"))))
+(define s2 (perf:classify s2-rows '()))
+
+; allocator-dominated.
+(define alloc-rows
+  (list (row "_int_malloc" "libc.so.6" 40)
+        (row "_int_free" "libc.so.6" 20)
+        (row "work" "prog" 30)))
+(define alloc (perf:classify alloc-rows '()))
+
+; nothing matches: unknown, not a guess.
+(define none-rows (list (row "mystery_fn" "prog" 90)))
+(define none (perf:classify none-rows '()))
+
+(display (list (hash-ref s1 "class")
+               (hash-ref s1 "confidence")
+               (hash-ref (hash-ref s1 "hot") "file")
+               (hash-ref (hash-ref s1 "hot") "line")
+               (hash-ref s2 "class")
+               (hash-ref alloc "class")
+               (hash-ref none "class")
+               (hash-ref none "confidence")
+               (perf:class-name? "linear-scan")
+               (perf:class-name? "not-a-class")))
+(newline)

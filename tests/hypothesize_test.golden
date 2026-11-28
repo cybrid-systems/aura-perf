@@ -1,0 +1,1 @@
+(hash-the-lookup slow.c:7 linear-scan #t #t ./slow   # compare stdout and wall time against the baseline run #f #t)

@@ -1,0 +1,103 @@
+; Hypotheses bound to edit sites (aura-perf#50): each carries the
+; edit_site (file:line or function), a one-line change, an executable
+; correctness constraint, a target metric, a full verify command and a
+; risk note. Templates per class; the diagnosis orchestrator fills the
+; concrete site from the symbolized rows. No fabricated sites: when
+; the evidence cannot name one, edit_site is #f with a reason.
+
+(export perf:hypothesize perf:hypothesis-templates)
+
+(require "std/string" all:)
+(require "lib/perf/util" all:)
+
+; class -> template. constraint/metric/verify are shapes; the
+; orchestrator substitutes the command and the baseline numbers.
+(define (perf:hypothesis-templates)
+  (hash
+    "linear-scan"
+    (hash "id" "hash-the-lookup"
+          "change" "replace the linear table scan with a hash table (or sort + binary search); keep the lookup semantics"
+          "constraint" "stdout identical to baseline (same keys, same counts)"
+          "metric" "wall time drops >= 50% vs baseline"
+          "risk" "hash collisions / iteration order must not change observable output")
+    "repeated-rescan"
+    (hash "id" "cache-the-rescan"
+          "change" "stop re-walking the input from the start per item: carry the position forward or precompute the offsets once"
+          "constraint" "parse/eval results and line:col numbers identical to baseline"
+          "metric" "time at the largest input drops >= 50%; growth becomes near-linear"
+          "risk" "offset bookkeeping must stay exact across multibyte/newline cases")
+    "alloc-heavy"
+    (hash "id" "cut-allocations"
+          "change" "reuse buffers / pool the hot allocation; avoid per-item malloc/free"
+          "constraint" "stdout identical to baseline"
+          "metric" "wall time drops >= 30% vs baseline"
+          "risk" "lifetime of reused buffers must not leak into observable state")
+    "lock-contention"
+    (hash "id" "shrink-critical-section"
+          "change" "shrink the critical section or shard the lock; move work out of the held region"
+          "constraint" "outputs identical under the same schedule; no data race introduced"
+          "metric" "wall time drops >= 30% at the same concurrency"
+          "risk" "ordering guarantees the program relies on must be preserved")
+    "syscall/io-bound"
+    (hash "id" "batch-the-io"
+          "change" "batch reads/writes (buffering, readv/writev, larger blocks); cut syscall count"
+          "constraint" "file contents / stdout identical to baseline"
+          "metric" "wall time drops >= 30% vs baseline"
+          "risk" "partial-write and error paths must keep the same semantics")
+    "cache-miss-bound"
+    (hash "id" "locality-restructure"
+          "change" "restructure the hot data for locality (SoA, blocking, prefetch the walk)"
+          "constraint" "stdout identical to baseline"
+          "metric" "cache-misses drop >= 30%; wall time drops"
+          "risk" "layout change must not alter observable iteration order")
+    "gc/runtime"
+    (hash "id" "cut-runtime-pressure"
+          "change" "reduce allocation/boxing pressure on the hot path; reuse objects"
+          "constraint" "stdout identical to baseline"
+          "metric" "wall time drops >= 30% vs baseline"
+          "risk" "object identity / mutation semantics must be preserved")
+    "unknown"
+    (hash "id" "collect-more-evidence"
+          "change" "no confident edit yet: collect a call-graph or a scale probe first"
+          "constraint" "n/a"
+          "metric" "n/a"
+          "risk" "n/a")))
+
+; Build the hypothesis list for one diagnosis.
+; rows: symbolized rows; cls: perf:classify result; cmd: the target
+; command string; baseline: (hash "wall-ms" n "output-hash" s) or #f.
+(define (perf:hypothesize rows cls cmd baseline)
+  (let* ((class (hash-ref cls "class" "unknown"))
+         (tpl (hash-ref (perf:hypothesis-templates) class
+                        (hash-ref (perf:hypothesis-templates) "unknown")))
+         (hot (hash-ref cls "hot" #f))
+         (site (if (hash? hot)
+                   (let ((f (hash-ref hot "file" #f))
+                         (l (hash-ref hot "line" #f))
+                         (s (hash-ref hot "symbol" "")))
+                     (cond ((and (string? f) (number? l))
+                            (string-append f ":" (number->string l)))
+                           ((and (string? s) (not (string=? s ""))
+                                 (not (and (> (string-length s) 2)
+                                           (string=? (substring s 0 2) "0x"))))
+                            s)
+                           (else #f)))
+                   #f))
+         (verify (if (and (string? cmd) (not (string=? cmd "")))
+                     (string-append cmd "   # compare stdout and wall time against the baseline run")
+                     #f))
+         (metric (let ((m (hash-ref tpl "metric" "")))
+                   (if (and (hash? baseline) (number? (hash-ref baseline "wall-ms" -1)))
+                       (string-append m " (baseline wall-ms="
+                                      (number->string (hash-ref baseline "wall-ms" -1)) ")")
+                       m))))
+    (list (hash "id" (hash-ref tpl "id" "hypothesis")
+                "edit_site" site
+                "edit_site_reason" (if site "hottest user frame with source evidence"
+                                       "no source line or user symbol in the evidence; rebuild with -g or collect a call-graph")
+                "change" (hash-ref tpl "change" "")
+                "constraint" (hash-ref tpl "constraint" "")
+                "metric" metric
+                "verify" verify
+                "risk" (hash-ref tpl "risk" "")
+                "class" class))))

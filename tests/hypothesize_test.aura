@@ -1,0 +1,29 @@
+; aura-perf#50: hypotheses carry an edit site, a constraint, a metric
+; and a runnable verify command; no site is invented when the evidence
+; has none.
+(require "lib/perf/classify" all:)
+(require "lib/perf/hypothesize" all:)
+
+(define rows
+  (list (hash "symbol" "strcmp" "dso" "libc.so.6" "overhead_pct" 60)
+        (hash "symbol" "main" "dso" "slow" "overhead_pct" 14
+              "file" "slow.c" "line" 7
+              "inlined_into" (list "add" "find"))))
+(define cls (perf:classify rows (list "strcmp")))
+(define hyps (perf:hypothesize rows cls "./slow"
+                               (hash "wall-ms" 6900 "output-hash" "abc")))
+(define h (car hyps))
+
+; No source evidence: edit_site is #f with a reason, never a guess.
+(define bare-cls (perf:classify (list (hash "symbol" "0x1234" "dso" "prog" "overhead_pct" 90)) '()))
+(define bare (car (perf:hypothesize '() bare-cls "./prog" #f)))
+
+(display (list (hash-ref h "id")
+               (hash-ref h "edit_site")
+               (hash-ref h "class")
+               (string-contains? (hash-ref h "constraint") "stdout")
+               (string-contains? (hash-ref h "metric") "6900")
+               (hash-ref h "verify")
+               (hash-ref bare "edit_site")
+               (string-contains? (hash-ref bare "edit_site_reason") "rebuild")))
+(newline)

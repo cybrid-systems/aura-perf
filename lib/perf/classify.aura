@@ -1,0 +1,218 @@
+; Bottleneck classification for native and Aura hotspots (aura-perf#49).
+; A small, stable table; every class carries its evidence and a
+; confidence. `unknown` is a real answer: the rules do not guess.
+;
+; The rules read the symbolized profile rows (scripts/symbolize.py):
+; symbol, dso, overhead_pct, file, line, callers, inlined_into, plus
+; the PLT calls the target makes. Expert rules can be added by
+; extending perf:classify-rules; the order is the priority.
+
+(export perf:classify perf:class-name? perf:class-rules)
+
+(require "std/string" all:)
+(require "lib/perf/util" all:)
+
+(define (perf:row-sym r)
+  (let ((s (hash-ref r "symbol" "")))
+    (if (string? s) s "")))
+
+(define (perf:row-pct r)
+  (let ((p (hash-ref r "overhead_pct" 0)))
+    (if (number? p) p 0)))
+
+(define (perf:sym-has? s part)
+  (and (string? s) (string-contains? s part)))
+
+; "0x17529e" is an address, not a name: the code was not symbolized.
+(define (perf:raw-address? s)
+  (and (string? s)
+       (> (string-length s) 2)
+       (string=? (substring s 0 2) "0x")))
+
+; Sum of overhead of rows whose symbol contains any of the parts.
+(define (perf:share-of rows parts)
+  (let loop ((xs rows) (acc 0))
+    (if (null? xs)
+        acc
+        (let ((s (perf:row-sym (car xs))))
+          (loop (cdr xs)
+                (if (let any ((ps parts))
+                      (cond ((null? ps) #f)
+                            ((perf:sym-has? s (car ps)) #t)
+                            (else (any (cdr ps)))))
+                    (+ acc (perf:row-pct (car xs)))
+                    acc))))))
+
+(define (perf:plt-has? plt part)
+  (let loop ((xs (if (list? plt) plt '())))
+    (if (null? xs)
+        #f
+        (if (perf:sym-has? (car xs) part)
+            #t
+            (loop (cdr xs))))))
+
+; The hottest row that is not a libc/library comparison function: the
+; user-code candidate for the edit site. When the frame inlined others
+; (main inlined add inlined find), the deepest inlined name is the real
+; site; the source line belongs to it.
+(define (perf:hottest-user rows)
+  (let loop ((xs rows) (best #f) (best-pct -1))
+    (if (null? xs)
+        (if (hash? best)
+            (let ((inl (hash-ref best "inlined_into" '())))
+              (if (pair? inl)
+                  (let ((deep (let last ((ys inl) (acc (car inl)))
+                                (if (null? ys) acc (last (cdr ys) (car ys))))))
+                    (hash-set! best "symbol" deep)
+                    (hash-set! best "symbol_short" deep)
+                    best)
+                  best))
+            best)
+        (let* ((r (car xs))
+               (s (perf:row-sym r))
+               (dso (hash-ref r "dso" ""))
+               (p (perf:row-pct r)))
+          (if (and (> p best-pct)
+                   (not (string-contains? dso "libc"))
+                   (not (perf:sym-has? s "@plt"))
+                   ; A raw address is not a name: the target's code was
+                   ; not symbolized, so it cannot be the edit site.
+                   (not (perf:raw-address? s))
+                   (not (string=? s "")))
+              (loop (cdr xs) r p)
+              (loop (cdr xs) best best-pct))))))
+
+; One rule: (name test evidence-builder). test reads (rows plt).
+(define (perf:class-rules)
+  (list
+    ; linear-scan: comparison functions dominate and the target calls
+    ; them through the PLT (a lookup loop), or the hot user frame is a
+    ; find/lookup/scan/search over a table.
+    (hash "name" "linear-scan"
+          "test"
+          (lambda (rows plt)
+            (let ((cmp (perf:share-of rows (list "strcmp" "memcmp" "strncmp" "bcmp"))))
+              (or (and (>= cmp 20) (perf:plt-has? plt "strcmp"))
+                  (and (>= cmp 40)
+                       (let ((u (perf:hottest-user rows)))
+                         (and (hash? u)
+                              (let ((s (perf:row-sym u)))
+                                (or (perf:sym-has? s "find")
+                                    (perf:sym-has? s "lookup")
+                                    (perf:sym-has? s "scan")
+                                    (perf:sym-has? s "search")))))))))
+          "evidence"
+          (lambda (rows plt)
+            (string-append "comparison share="
+                           (number->string (perf:share-of rows (list "strcmp" "memcmp" "strncmp")))
+                           "% plt=" (perf:join plt ","))))
+    ; repeated-rescan: a position/offset/split helper re-walks its input
+    ; (line_col_at, split_*forms, reparse, rescan).
+    (hash "name" "repeated-rescan"
+          "test"
+          (lambda (rows plt)
+            (let ((u (perf:hottest-user rows)))
+              (and (hash? u)
+                   (let ((s (perf:row-sym u))
+                         (inl (hash-ref u "inlined_into" '())))
+                     (or (perf:sym-has? s "line_col")
+                         (perf:sym-has? s "split_")
+                         (perf:sym-has? s "rescan")
+                         (perf:sym-has? s "reparse")
+                         (let any ((xs inl))
+                           (cond ((null? xs) #f)
+                                 ((or (perf:sym-has? (car xs) "line_col")
+                                      (perf:sym-has? (car xs) "rescan"))
+                                  #t)
+                                 (else (any (cdr xs))))))))))
+          "evidence"
+          (lambda (rows plt)
+            (let ((u (perf:hottest-user rows)))
+              (string-append "hot=" (if (hash? u) (perf:row-sym u) "?")
+                             " inlined=" (perf:join (if (hash? u) (hash-ref u "inlined_into" '()) '()) ",")))))
+    ; alloc-heavy: allocator symbols dominate.
+    (hash "name" "alloc-heavy"
+          "test"
+          (lambda (rows plt)
+            (>= (perf:share-of rows (list "malloc" "free" "realloc" "calloc" "_int_malloc" "_int_free" "arena_" "gc_")) 30))
+          "evidence"
+          (lambda (rows plt)
+            (string-append "allocator share="
+                           (number->string (perf:share-of rows (list "malloc" "free" "realloc" "calloc" "_int_malloc" "_int_free" "arena_" "gc_")))
+                           "%")))
+    ; lock-contention: spin/mutex/futex symbols dominate.
+    (hash "name" "lock-contention"
+          "test"
+          (lambda (rows plt)
+            (>= (perf:share-of rows (list "spin_lock" "mutex" "futex" "pthread_mutex" "rwsem" "queued_spin")) 25))
+          "evidence"
+          (lambda (rows plt)
+            (string-append "lock share="
+                           (number->string (perf:share-of rows (list "spin_lock" "mutex" "futex" "pthread_mutex" "rwsem" "queued_spin")))
+                           "%")))
+    ; syscall/io-bound: kernel IO and syscall paths dominate.
+    (hash "name" "syscall/io-bound"
+          "test"
+          (lambda (rows plt)
+            (>= (perf:share-of rows (list "sys_read" "sys_write" "vfs_read" "vfs_write" "ext4_" "xfs_" "blk_" "io_schedule" "copy_user" "syscall_enter")) 30))
+          "evidence"
+          (lambda (rows plt)
+            (string-append "io share="
+                           (number->string (perf:share-of rows (list "sys_read" "sys_write" "vfs_read" "vfs_write" "ext4_" "xfs_" "io_schedule" "copy_user")))
+                           "%")))
+    ; cache-miss-bound: the profile says so via counters (rows carry
+    ; cache-miss overhead when perf mem fed them); otherwise not claimed.
+    (hash "name" "cache-miss-bound"
+          "test"
+          (lambda (rows plt)
+            (let loop ((xs rows))
+              (cond ((null? xs) #f)
+                    ((and (string=? (hash-ref (car xs) "event" "") "cache-misses")
+                          (>= (perf:row-pct (car xs)) 40))
+                     #t)
+                    (else (loop (cdr xs))))))
+          "evidence"
+          (lambda (rows plt) "cache-misses event dominates"))
+    ; gc/runtime: interpreter or GC frames dominate (Python, JVM, Aura
+    ; runtime itself when it is the target). A Python target without a
+    ; Python sampler lands here: the samples are the interpreter's.
+    (hash "name" "gc/runtime"
+          "test"
+          (lambda (rows plt)
+            (>= (perf:share-of rows (list "gc_collect" "PyObject_" "PyEval_" "_PyEval"
+                                         "_PyLong_" "PyList_" "PyDict_" "PyUnicode_"
+                                         "JVM_" "G1Par" "arena_" "aura::eval")) 40))
+          "evidence"
+          (lambda (rows plt)
+            (string-append "runtime share="
+                           (number->string (perf:share-of rows (list "gc_collect" "PyObject_" "PyEval_" "_PyEval"
+                                                                    "_PyLong_" "PyList_" "PyDict_" "PyUnicode_"
+                                                                    "JVM_" "G1Par" "arena_" "aura::eval")))
+                           "%")))))
+
+(define (perf:class-name? name)
+  (let loop ((xs (perf:class-rules)))
+    (if (null? xs)
+        (string=? name "unknown")
+        (if (string=? (hash-ref (car xs) "name" "") name)
+            #t
+            (loop (cdr xs))))))
+
+; -> (hash "class" … "class_evidence" … "confidence" … "hot" row-or-#f)
+(define (perf:classify rows plt)
+  (let ((rs (if (list? rows) rows '()))
+        (pl (if (list? plt) plt '())))
+    (let loop ((xs (perf:class-rules)))
+      (if (null? xs)
+          (hash "class" "unknown"
+                "class_evidence" "no rule matched; collect more evidence (call-graph, counters, scale probe)"
+                "confidence" "low"
+                "hot" (perf:hottest-user rs))
+          (let ((rule (car xs)))
+            (if ((hash-ref rule "test") rs pl)
+                (hash "class" (hash-ref rule "name" "unknown")
+                      "class_evidence" ((hash-ref rule "evidence") rs pl)
+                      "confidence" (if (>= (perf:share-of rs (list (perf:row-sym (or (perf:hottest-user rs) (hash))))) 25)
+                                       "high" "medium")
+                      "hot" (perf:hottest-user rs))
+                (loop (cdr xs))))))))

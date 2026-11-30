@@ -72,6 +72,7 @@ esac
 event=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("event","cpu-clock"))')
 cgflags=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("cgflags",""))')
 degraded=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("degraded",True)).lower())')
+reason=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason",""))')
 say "profile-mode=$mode event=$event degraded=$degraded"
 
 data="$out/perf.data"
@@ -109,6 +110,19 @@ if [ ! -s "$data" ]; then
   tail -20 "$out/perf-record.log" >&2 || true
   die 3 no-samples "perf produced no samples" "aura-perf doctor"
 fi
+
+# ── the event the data really holds (aura-perf#60) ────────────────
+# perf accepts an event it cannot sample and samples another one
+# instead (no PMU: cycles silently falls back to task-clock). The data
+# is the truth: the report names the event that was really recorded,
+# never the one that was asked for.
+actual=$(sh "$here/perf-event.sh" "$perf" "$data" "$out/perf-record.log")
+if [ -n "$actual" ] && [ "$actual" != "$event" ]; then
+  say "note: perf recorded $actual, not $event"
+  event="$actual"
+  degraded=true
+  reason="event-fallback"
+fi
 if [ -n "$workload_exit" ]; then
   say "note: workload exited rc=$workload_exit before the window ended"
 fi
@@ -126,6 +140,9 @@ fi
   printf 'seconds: %s\n' "$seconds"
   printf 'perf: %s\n' "$perf"
   printf 'profile-mode: %s event=%s degraded=%s\n' "$mode" "$event" "$degraded"
+  if [ -n "$reason" ]; then
+    printf 'degrade-reason: %s\n' "$reason"
+  fi
   if [ -n "$workload_exit" ]; then
     printf 'workload-exit: %s\n' "$workload_exit"
   fi
@@ -159,10 +176,12 @@ python3 "$here/symbolize.py" "$perf" "$data" "$symjson" ${exe:+--exe "$exe"} >/d
 
 # ── one machine-readable envelope (aura-perf#46) ────────────────────
 python3 - "$out/profile.json" "$report" "$data" "${pid:-}" "$seconds" "$command_line" \
-    "$workload_exit" "$out/probe.json" "$symjson" "$here" "$wall_ms" <<'PY'
+    "$workload_exit" "$out/probe.json" "$symjson" "$here" "$wall_ms" \
+    "$event" "$degraded" "$reason" <<'PY'
 import json, sys
 from pathlib import Path
 dest, report, data, pid, seconds, cmd, wexit, probef, symf, here, wall = sys.argv[1:12]
+event, degraded, reason = sys.argv[12:15]
 sys.path.insert(0, here)
 from aura_perf_json import envelope
 probe = json.loads(Path(probef).read_text())
@@ -185,9 +204,11 @@ doc = envelope("native-profile", ok=ok,
                workload_exit=int(wexit) if wexit else None,
                wall_ms=int(wall) if wall else None,
                environment={"perf": probe.get("perf"), "profile_mode": probe.get("mode"),
-                            "event": probe.get("event"), "callgraph": probe.get("callgraph"),
-                            "degraded": probe.get("degraded", True),
-                            "degrade_reason": probe.get("reason") or None,
+                            "event": event or probe.get("event"),
+                            "requested_event": probe.get("requested_event"),
+                            "callgraph": probe.get("callgraph"),
+                            "degraded": degraded == "true",
+                            "degrade_reason": reason or None,
                             "paranoid": probe.get("paranoid")},
                top=top[:20], unknowns=sym.get("unknowns", []),
                plt_calls=sym.get("plt_calls", []))

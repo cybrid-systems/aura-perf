@@ -19,6 +19,7 @@ doc = envelope(
     environment={
         "profile_mode": value.get("profile-mode", "no-perf"),
         "event": probe.get("event", ""),
+        "requested_event": probe.get("requested_event", ""),
         "callgraph": probe.get("callgraph", ""),
         "degraded": probe.get("degraded", True),
         "degrade_reason": probe.get("reason") or None,

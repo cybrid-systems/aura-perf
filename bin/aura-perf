@@ -495,6 +495,7 @@ case "$cmd" in
     bcchist_cli_rc=0
     profile_cli_rc=0
     profile_degrade_rc=0
+    profile_event_rc=0
     agents_doc_rc=0
     aura_pin_rc=0
     exit_codes_rc=0
@@ -586,6 +587,10 @@ case "$cmd" in
       # classified failure exits, with fake perf scripts.
       python3 tests/profile_degrade_test.py
       profile_degrade_rc=$?
+      # aura-perf#60: the event the data really holds, when perf falls
+      # back from cycles to a software event without failing.
+      python3 tests/profile_event_fallback_test.py
+      profile_event_rc=$?
       # aura-perf#45: AGENTS.md and the skill only name real verbs.
       python3 tests/agents_doc_test.py
       agents_doc_rc=$?
@@ -694,6 +699,9 @@ case "$cmd" in
     fi
     if [ "$profile_degrade_rc" -ne 0 ]; then
       exit "$profile_degrade_rc"
+    fi
+    if [ "$profile_event_rc" -ne 0 ]; then
+      exit "$profile_event_rc"
     fi
     if [ "$agents_doc_rc" -ne 0 ]; then
       exit "$agents_doc_rc"

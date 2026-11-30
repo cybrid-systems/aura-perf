@@ -33,4 +33,6 @@ https://github.com/cybrid-systems/aura-perf).
 - Outputs in `out/` of the current directory (`--out DIR`).
 - Restricted machines (paranoid=2, no PMU) degrade automatically;
   `environment.degraded=true` is honest, not an error.
+- `environment.event` is the event the data really holds (perf's
+  silent cycles→task-clock fallback: `degrade_reason=event-fallback`).
 - Never write LLM keys into outputs; the model only proposes.

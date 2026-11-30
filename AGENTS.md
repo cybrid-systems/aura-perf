@@ -71,7 +71,10 @@ noise; `AURA_PERF_VERBOSE=1` prints it live).
 
 - `perf_event_paranoid=2`, no PMU: normal. The probe degrades
   dwarf→fp→g→none and cycles→cpu-clock; `environment.degraded=true`
-  says so. No manual `PERF_BIN` wrapper needed.
+  says so. `environment.event` is the event the data really holds:
+  perf's silent cycles→task-clock fallback shows up as
+  `degraded=true` + `degrade_reason=event-fallback`. No manual
+  `PERF_BIN` wrapper needed.
 - No perf at all: exit 3, `fix: aura-perf doctor --install`.
 - Aura on PATH is not the pinned build: one stderr warning, JSON
   `aura.pinned=false`. `AURA_PERF_STRICT_PIN=1` refuses non-pinned.

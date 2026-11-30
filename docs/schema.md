@@ -12,7 +12,7 @@ Every `--json` stdout is **one** JSON object. Human text is the default
 | `ok` | bool | the verb succeeded |
 | `exit_reason` | string | `ok`, `workload-exit`, `usage`, `no-perf`, `paranoid`, `no-pmu`, `no-samples`, `record-failed`, `intend-unmet`, `install-failed`, `runtime-error`, … |
 | `aura` | object | `{commit, pinned, pin}` — the Aura build used (`null` commit when the verb needs no Aura); `pinned` compares against `baseline/aura-baseline.json` |
-| `environment` | object | perf tier: `{perf, profile_mode, event, callgraph, degraded, degrade_reason, paranoid}` |
+| `environment` | object | perf tier: `{perf, profile_mode, event, requested_event, callgraph, degraded, degrade_reason, paranoid}` |
 | `artifacts` | object | file paths written (`report`, `data`, `probe`, `symbols`, `summary`, `evidence`, `log`, …) |
 | `fix` | string? | on failure: the exact command that changes the situation |
 
@@ -37,6 +37,14 @@ The degrade chain (aura-perf#42): call-graph `dwarf → fp → g → none`,
 event `cycles → cpu-clock`. `environment.profile_mode` is the level
 actually used; `degraded=true` whenever it is not `dwarf`+`cycles`.
 `out/probe.json` holds every level's result (shared with doctor).
+
+`environment.event` is the event the data really holds, not the one
+that was asked for (aura-perf#60): on a host without a PMU,
+`perf record -e cycles` does not fail — perf falls back to a software
+event (`task-clock`) and writes the data anyway. The probe reads the
+event back from the data (`perf evlist -i`), so `event` is the sampled
+one, `requested_event` is the request, `degraded=true` and
+`degrade_reason=event-fallback` say so.
 
 ## doctor (`kind=perf-doctor`)
 

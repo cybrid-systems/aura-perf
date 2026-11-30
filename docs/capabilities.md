@@ -586,9 +586,11 @@ Trial 在子进程的 `evo:trial` 里做，live 指纹不变；过门才在父�
 
 `aura-perf` 的机器可读输出统一成一个 envelope（#46）：`schema_version`、`kind`、`ok`、`exit_reason`、`aura`、`environment`、`artifacts`，schema 见 [schema.md](schema.md)。退出码：0 成功、1 目标失败但有数据、2 用法错误、3 工具/权限不可用（带 `fix`）、4 未达标。
 
-### 12. 受限环境里的降级链（#42、#43）
+### 12. 受限环境里的降级链（#42、#43、#60）
 
 `scripts/perf-probe.sh` 是唯一的探测点，`profile` 与 `doctor` 共用：调用链 `dwarf → fp → g → none`，事件 `cycles → cpu-clock`，逐级试到能用为止。选中的档位写在 `environment.profile_mode`、`event`、`callgraph` 里，`degraded=true` 表示不是最强档。全部不可用时按错误分类（`no-perf` / `paranoid` / `no-pmu` / `no-samples`），退出码 3，JSON 带 `fix` 命令。
+
+事件以**数据里真的那个**为准（#60）：没有 PMU 的机器上 `perf record -e cycles` 不会失败，perf 打一行 `trying to fall back to task-clock`，退出码 0，照样用软件事件写出数据。probe 用 `perf evlist -i` 把事件读回来（老 perf 没有 `evlist` 时读 record 日志里的 fallback 行），`environment.event` 写实际事件，`requested_event` 写请求的事件，并给出 `degraded=true`、`degrade_reason=event-fallback`。`profile` 写出 `perf.data` 后再核对一次：报告与 `profile.json` 里是实际事件，不是请求的事件。
 
 `doctor` 不再只读 sysctl：它跑的是 `profile` 真正会跑的那次采样，所以 `doctor` 的 `profile-mode` 就是 `profile` 的行为。`doctor --install` 打印的是**安装之后**的状态。
 

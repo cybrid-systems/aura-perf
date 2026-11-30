@@ -91,3 +91,13 @@ noise; `AURA_PERF_VERBOSE=1` prints it live).
   original directory is untouched.
 - LLM proposer is optional (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`);
   it only proposes, never keeps. Keys are never written to outputs.
+
+## 7. Ship it (one issue, one commit, one push)
+
+- Develop the issue, verify it, commit on `main`.
+- Fast-forward only, no merge commits: `git fetch origin`, rebase the
+  local commits onto `origin/main`, then `git push origin HEAD:main`.
+- The commit message ends with `Fixes #<issue>`: pushed to `main`,
+  GitHub closes the issue. Check afterwards that the issue is closed.
+- Credentials: `~/.github-token`, handed to git through a one-shot
+  `credential.helper`; never in argv, never in the remote URL.

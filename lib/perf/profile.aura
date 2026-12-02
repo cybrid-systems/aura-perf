@@ -14,6 +14,7 @@
         perf:parse-proc-stat perf:unsupported-events perf:record-samples
         perf:report-event perf:report-cct-rows perf:profile-targets
         perf:select-child perf:find-bin perf:tool-status perf:read-proc
+        perf:perf-root
         perf:engine-snap perf:collect perf:hottest perf:hot-child
         perf:measure-live perf:compile-snap perf:compile-delta
         perf:engine-brief perf:engine-delta
@@ -490,9 +491,17 @@
 (define perf-stat-events
   "task-clock,cpu-clock,context-switches,cpu-migrations,page-faults,minor-faults,major-faults,cycles,instructions,cache-references,cache-misses,branches,branch-misses")
 
+; The scripts live in the aura-perf root, not in the caller's directory: the
+; autotune's worker runs in the target's workspace, so a relative path
+; finds no script and the profile reports perf as missing.
+(define (perf:perf-root)
+  (let ((r (getenv "AURA_PERF_ROOT")))
+    (if (and (string? r) (> (string-length r) 0)) r ".")))
+
 (define (perf:find-bin)
   (let ((out "/tmp/aura-perf-which.txt"))
-    (shell (string-append "sh scripts/find-perf.sh > " out " 2>/dev/null"))
+    (shell (string-append "sh " (perf:perf-root) "/scripts/find-perf.sh > " out
+                          " 2>/dev/null"))
     (let ((s (perf:trim-ws (perf:read-text out))))
       (if (string=? s "") #f s))))
 
@@ -575,8 +584,8 @@
   (if (not (perf:safe-soname? soname))
       #f
       (begin
-        (shell (string-append "sh scripts/find-pid-by-dso.sh " soname
-                              " > /tmp/aura-perf-pid.txt 2>/dev/null"))
+        (shell (string-append "sh " (perf:perf-root) "/scripts/find-pid-by-dso.sh "
+                              soname " > /tmp/aura-perf-pid.txt 2>/dev/null"))
         (let ((s (perf:trim-ws (perf:read-text "/tmp/aura-perf-pid.txt"))))
           (if (perf:digits? s) s #f)))))
 

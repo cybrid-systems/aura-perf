@@ -8,7 +8,7 @@ Every `--json` stdout is **one** JSON object. Human text is the default
 | field | type | meaning |
 |---|---|---|
 | `schema_version` | int | always `1` for this document |
-| `kind` | string | `native-profile`, `perf-doctor`, `autotune-summary`, `autotune-evidence`, `diagnosis`, `cct-diff`, `cct-query`, `verified-hypothesis`, `eval-report` |
+| `kind` | string | `native-profile`, `perf-doctor`, `autotune-summary`, `autotune-evidence`, `diagnosis`, `cct-diff`, `cct-query`, `verified-hypothesis`, `eval-report`, `campaign-summary` |
 | `ok` | bool | the verb succeeded |
 | `exit_reason` | string | `ok`, `workload-exit`, `usage`, `no-perf`, `paranoid`, `no-pmu`, `no-samples`, `record-failed`, `intend-unmet`, `install-failed`, `runtime-error`, … |
 | `aura` | object | `{commit, pinned, pin}` — the Aura build used (`null` commit when the verb needs no Aura); `pinned` compares against `baseline/aura-baseline.json` |
@@ -120,3 +120,18 @@ wall_ms}`, `candidate` `{output_hash, wall_ms}`, `speedup_x`,
 
 `scenarios[]` `{name, verdict (pass|partial|fail), seconds, mode}`,
 `pass_rate`, `p50_seconds`, `p90_seconds`.
+
+## campaign summary (`kind=campaign-summary`)
+
+The campaign (examples/server-campaign) writes one diagnosis per round.
+`summarise.py <campaign-dir> [--json] [--top N]` reads them all back
+into one document: `rounds`, `by_class{}`, `by_workload{}`,
+`degraded{}`, `structural[]` and `workload_specific[]`
+`{symbol, workloads, workload_count, share_pct, sites[]}`.
+
+`structural[]` is hot in more than one workload: a cost of the program
+itself. `workload_specific[]` is hot in one: that workload's own cost.
+
+`start_here` `{symbol, sites[], why}` is the first structural hotspot —
+the frame hot in the most workloads — and the edit sites to look at
+first. It is the answer to "where do I start after a long run".

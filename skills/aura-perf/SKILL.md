@@ -33,7 +33,10 @@ https://github.com/cybrid-systems/aura-perf).
 7. A server over hours: `examples/server-campaign` runs the target
    under several load shapes and separates the structural costs (hot in
    every load) from the workload-specific ones (hot in one). One
-   profile cannot tell them apart; several can.
+   profile cannot tell them apart; several can. Read the run back with
+   `python3 examples/server-campaign/summarise.py <out> --json`: the
+   document carries `start_here` (the first structural hotspot and its
+   edit sites) — the answer to "where do I start after a long run".
 
 ## Reading a server diagnosis
 

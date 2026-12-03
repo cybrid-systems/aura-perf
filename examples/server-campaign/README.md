@@ -47,6 +47,10 @@ structural hotspots (hot in the most workloads):
 
 workload-specific hotspots:
   ar_core_active_expire      share=  4.69%  ar_core.c:1232
+
+start here: dispatch  (hot in 8 of 8 workloads: a cost of the program, not of one load shape)
+  ar_core.c:466
+  ar_server.c:1341
 ```
 
 The two lists are the point of the campaign:
@@ -55,6 +59,25 @@ The two lists are the point of the campaign:
   whatever you ask of it. Fix these first.
 - **workload-specific** — hot in one workload only: that load's own
   cost (an expiry sweep under TTL pressure, say).
+
+**start here** is the first structural hotspot and the edit sites to
+look at first: after a long run the summary is what tells you where to
+begin.
+
+## For an agent
+
+`--json` gives the same report as one document with the standard
+aura-perf envelope (`schema_version`, `kind=campaign-summary`, `ok`,
+`exit_reason`, `artifacts`), so an agent parses it like every other
+aura-perf document:
+
+```sh
+python3 summarise.py out/campaign --json
+```
+
+`start_here` names the symbol, the edit sites and why it was picked.
+`structural[]` and `workload_specific[]` separate the program's own
+cost from one load's cost.
 
 ## The load shapes
 

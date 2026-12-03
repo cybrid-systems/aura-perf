@@ -19,6 +19,13 @@ import json
 import os
 import sys
 
+# The standard aura-perf envelope, so an agent reads this document the
+# same way it reads every other one: schema_version, kind, ok,
+# exit_reason, aura, artifacts.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "..", "scripts"))
+from aura_perf_json import envelope  # noqa: E402
+
 
 def load_rounds(root):
     rounds = []
@@ -36,9 +43,17 @@ def load_rounds(root):
         meta = {}
         mpath = os.path.join(rdir, name, "meta.txt")
         if os.path.isfile(mpath):
+            # The campaign writes one line of whitespace-separated
+            # key=value pairs ("round=3 mode=mixed clients=4 ..."), so
+            # the line is split on whitespace first and then on "=".
+            # Splitting the whole line on "=" alone put every pair
+            # after the first into one value, and `mode` never became
+            # a key at all.
             for line in open(mpath):
-                if "=" in line:
-                    k, _, v = line.partition("=")
+                for token in line.split():
+                    if "=" not in token:
+                        continue
+                    k, _, v = token.partition("=")
                     meta[k.strip()] = v.strip()
         # the round directory carries the workload too (rNNNN-<mode>-cN)
         if "mode" not in meta:
@@ -112,8 +127,27 @@ def main(argv=None):
         ],
     }
 
+    # The one thing an agent wants from a long campaign: where to
+    # start. The first structural hotspot is hot in the most workloads,
+    # so it is the cost of the program itself rather than of one load
+    # shape. It is the first edit site to look at.
+    top = report["structural"][0] if report["structural"] else None
+    if top:
+        report["start_here"] = {
+            "symbol": top["symbol"],
+            "sites": top["sites"],
+            "why": "hot in %d of %d workloads: a cost of the program, "
+                   "not of one load shape" % (top["workloads"],
+                                              len(report["by_workload"])),
+        }
+    else:
+        report["start_here"] = None
+
     if args.json:
-        print(json.dumps(report, indent=2, ensure_ascii=False))
+        doc = envelope("campaign-summary", ok=True, exit_reason="ok",
+                       artifacts={"campaign_dir": os.path.abspath(args.root)},
+                       **report)
+        print(json.dumps(doc, indent=2, ensure_ascii=False))
         return 0
 
     print("rounds: %d" % report["rounds"])
@@ -130,6 +164,11 @@ def main(argv=None):
         for e in report["workload_specific"]:
             print("  %-26s share=%6.2f%%  %s"
                   % (e["symbol"][:26], e["share_pct"], ", ".join(e["sites"][:2])))
+    if report["start_here"]:
+        s = report["start_here"]
+        print("\nstart here: %s  (%s)" % (s["symbol"], s["why"]))
+        for site in s["sites"][:3]:
+            print("  %s" % site)
     return 0
 
 

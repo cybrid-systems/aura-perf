@@ -515,6 +515,7 @@ case "$cmd" in
     symbolize_rc=0
     diagnose_rc=0
     sweep_rc=0
+    campaign_summary_rc=0
     joint_rc=0
     if command -v python3 >/dev/null 2>&1; then
       python3 tests/bus_linger_test.py
@@ -634,6 +635,10 @@ case "$cmd" in
       # belong to a single workload.
       python3 tests/sweep_test.py
       sweep_rc=$?
+      # A campaign: the rounds read back, and the summary says where to
+      # start.
+      python3 tests/campaign_summary_test.py
+      campaign_summary_rc=$?
     fi
     set -e
     if [ "$rc" -ne 0 ]; then
@@ -751,6 +756,9 @@ case "$cmd" in
     fi
     if [ "$sweep_rc" -ne 0 ]; then
       exit "$sweep_rc"
+    fi
+    if [ "$campaign_summary_rc" -ne 0 ]; then
+      exit "$campaign_summary_rc"
     fi
     exit "$exit_rc"
     ;;

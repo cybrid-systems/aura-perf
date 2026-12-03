@@ -125,6 +125,20 @@ def main():
     plt = profile.get("plt_calls", [])
     cmdstr = " ".join(cmd) if cmd else f"pid {pid}"
 
+    # The classification reads the SHARES, so it needs every row, not
+    # the head of the table: with the top 20 rows only, a target whose
+    # cost is spread over many frames (an interpreter, a runtime) never
+    # reaches its share threshold and profiles as unknown. The symbolizer
+    # wrote the whole table; use it.
+    sympath = outp / "symbols.json"
+    if sympath.is_file():
+        try:
+            allrows = json.loads(sympath.read_text()).get("rows") or []
+            if len(allrows) > len(rows):
+                rows = allrows
+        except Exception:
+            pass
+
     # 2. baseline run for the constraint/metric (launch mode only, cheap)
     baseline = None
     if cmd and time.time() - t0 < budget - 5:

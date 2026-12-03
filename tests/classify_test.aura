@@ -67,3 +67,16 @@
                (hash-ref srv "kernel-share")
                (hash-ref srv "user-share")))
 (newline)
+
+; A program running ON the Aura runtime: the interpreter's own mangled
+; C++ symbols dominate. The old `aura::eval` marker never matched
+; them, so this shape profiled as unknown.
+(define interp-rows
+  (list (row "aura::compiler::Evaluator@aura.compiler.evaluator::eval_flat_body(aura::ast::FlatAST&, unsigned)" "aura" 20)
+        (row "aura::compiler::Evaluator@aura.compiler.evaluator::eval_flat_prepare_visit(aura::compiler::Evaluator::EvalFlatCursor&, unsigned short&)" "aura" 18)
+        (row "aura::compiler::Env@aura.compiler.evaluator::lookup_cell_index(std::basic_string_view<char>) const" "aura" 12)))
+(define interp (perf:classify interp-rows '()))
+
+(display (list (hash-ref interp "class")
+               (hash-ref interp "confidence")))
+(newline)

@@ -133,6 +133,21 @@ def main():
           hyps and "syscall" in str(hyps[0].get("change", "")).lower(),
           json.dumps(hyps[:1]))
 
+    # The classification reads shares, so it needs every row, not the
+    # head of the table: a target whose cost is spread over many frames
+    # never reaches its share threshold on the top rows alone. The
+    # diagnosis must therefore see the whole symbol table.
+    sym = out / "symbols.json"
+    prof = out / "profile.json"
+    if sym.is_file() and prof.is_file():
+        allrows = json.loads(sym.read_text()).get("rows") or []
+        top = json.loads(prof.read_text()).get("top") or []
+        check("the profile keeps the whole symbol table",
+              len(top) == len(allrows),
+              "top=%d rows, symbols=%d rows" % (len(top), len(allrows)))
+    else:
+        print("skip diagnose: no symbols.json to compare")
+
     shutil.rmtree(tmp, ignore_errors=True)
     return fail
 

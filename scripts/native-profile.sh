@@ -210,7 +210,7 @@ doc = envelope("native-profile", ok=ok,
                             "degraded": degraded == "true",
                             "degrade_reason": reason or None,
                             "paranoid": probe.get("paranoid")},
-               top=top[:20], unknowns=sym.get("unknowns", []),
+               top=top[:60], unknowns=sym.get("unknowns", []),
                plt_calls=sym.get("plt_calls", []))
 Path(dest).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
 PY

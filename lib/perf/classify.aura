@@ -235,18 +235,27 @@
     ; gc/runtime: interpreter or GC frames dominate (Python, JVM, Aura
     ; runtime itself when it is the target). A Python target without a
     ; Python sampler lands here: the samples are the interpreter's.
+    ;
+    ; The Aura runtime's own symbols are mangled C++ names:
+    ; `aura::compiler::Evaluator@aura.compiler.evaluator::eval_flat_body`
+    ; and friends. The old `aura::eval` marker never matched them, so a
+    ; program running ON the Aura runtime profiled as `unknown`.
     (hash "name" "gc/runtime"
           "test"
           (lambda (rows plt)
             (>= (perf:share-of rows (list "gc_collect" "PyObject_" "PyEval_" "_PyEval"
                                          "_PyLong_" "PyList_" "PyDict_" "PyUnicode_"
-                                         "JVM_" "G1Par" "arena_" "aura::eval")) 40))
+                                         "JVM_" "G1Par" "arena_"
+                                         "aura::eval" "eval_flat" "eval_ctx"
+                                         "aura::compiler::" "aura::runtime::")) 40))
           "evidence"
           (lambda (rows plt)
             (string-append "runtime share="
                            (number->string (perf:share-of rows (list "gc_collect" "PyObject_" "PyEval_" "_PyEval"
                                                                     "_PyLong_" "PyList_" "PyDict_" "PyUnicode_"
-                                                                    "JVM_" "G1Par" "arena_" "aura::eval")))
+                                                                    "JVM_" "G1Par" "arena_"
+                                                                    "aura::eval" "eval_flat" "eval_ctx"
+                                                                    "aura::compiler::" "aura::runtime::")))
                            "%")))))
 
 (define (perf:class-name? name)

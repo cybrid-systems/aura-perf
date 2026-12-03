@@ -89,6 +89,32 @@ needs an Aura target (a seed with rebindable Aura defines and an oracle);
 it does not rewrite C/C++/Redis code. Use `profile` to locate a Redis
 bottleneck, then optimize that project in its own language.
 
+## Profile a server for hours
+
+`examples/server-campaign` runs a target under several load shapes for
+hours, and tells the structural costs (hot in **every** load) from the
+workload-specific ones (hot in one). One profile cannot tell them
+apart; several can.
+
+```sh
+cd examples/server-campaign
+./campaign.sh --server-cmd "./redis-server --port 6399" \
+              --port 6399 --out out/campaign --hours 8
+python3 summarise.py out/campaign
+```
+
+```
+structural hotspots (hot in the most workloads):
+  dispatch                   workloads=8  share= 13.07%  ar_server.c:1341
+  parse_command              workloads=5  share= 11.80%  ar_server.c:6343
+  key_eq_hashed              workloads=4  share= 29.55%  ar_core.c:423
+workload-specific hotspots:
+  ar_core_active_expire      share=  4.69%  ar_core.c:1232
+```
+
+The server is restarted each round with a fresh keyspace, so no load
+inherits another's state. See [`examples/server-campaign`](examples/server-campaign).
+
 ## Autotune an Aura target
 
 The default run uses `examples/sum-scan`:

@@ -94,6 +94,20 @@ diff: `nodes[]` `{id, before, after, delta, removed, added}`,
 `hot_before`, `hot_after`. query: `nodes[]` in the same shape as the
 profile CCT.
 
+## sweep (`kind=perf-sweep`)
+
+`sweep` compares several diagnoses. One profile cannot say whether a
+hot frame is a structural cost (the program pays it whatever you ask of
+it) or that one workload's own cost; several can.
+
+`workloads[]` the workloads the documents cover, `classes{}` the class
+each document landed in, `structural[]` and `workload_specific[]`
+`{symbol, workloads, workload_count, share_pct, sites[]}`.
+
+A frame in `structural[]` is hot in more than one workload: it is a
+cost of the program itself. A frame in `workload_specific[]` is hot in
+one: it is that workload's own cost.
+
 ## verify (`kind=verified-hypothesis`)
 
 `decision` (`KEEP`/`ROLLBACK`), `reason`, `baseline` `{output_hash,

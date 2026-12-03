@@ -27,6 +27,9 @@ https://github.com/cybrid-systems/aura-perf).
    `aura-perf verify --patch p.diff --build '<build cmd>' --cmd <cmd>`
    — KEEP only if output unchanged and faster; original dir untouched.
 6. Compare runs: `aura-perf diff a/profile.json b/profile.json`.
+   Compare many: `aura-perf sweep out/*/diagnosis.json` — the frames
+   hot in more than one workload are structural costs; the ones hot in
+   one are that workload's own cost.
 7. A server over hours: `examples/server-campaign` runs the target
    under several load shapes and separates the structural costs (hot in
    every load) from the workload-specific ones (hot in one). One

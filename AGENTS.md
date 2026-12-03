@@ -36,6 +36,7 @@ No sudo? The degrade chain still samples without call-graphs.
 | the built-in demo | `aura-perf autotune` |
 | whole-machine CPU/mem/IO/sched | `aura-perf use` then `aura-perf doctor --json` for the missing permission commands |
 | compare two runs | `aura-perf diff out-a/profile.json out-b/profile.json` |
+| compare many runs, split structural from workload-specific | `aura-perf sweep out/*/diagnosis.json` |
 | inspect one profile | `aura-perf query out/profile.json --hot 5` |
 | verify a patch you wrote (C etc.) | `aura-perf verify --patch p.diff --build 'gcc -O2 -g slow.c -o slow' --cmd ./slow` |
 | run the scenario regression set | `aura-perf eval` |

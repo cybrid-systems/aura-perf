@@ -90,6 +90,10 @@ aura-perf - an optimization runtime for agents
              aura-perf verify --patch p.diff --build 'gcc …' --cmd ./slow
   diff       compare two profile/diagnosis/evidence JSONs (#53)
              aura-perf diff A.json B.json [--json]
+  sweep      compare SEVERAL diagnoses and separate the costs: the ones
+             hot in more than one workload (structural) from the ones
+             hot in one (that workload's own cost)
+             aura-perf sweep out/rounds/*/diagnosis.json [--json]
   query      CCT queries over one profile/evidence JSON (#53)
              aura-perf query FILE.json --hot N | --subtree NODE | --callers SYM
   eval       run the one-sentence scenario regression set (#57)
@@ -272,6 +276,11 @@ case "$cmd" in
   diff|query)
     # aura-perf#53: compare two CCT documents, or query one.
     exec python3 "$ROOT/scripts/cct_diff.py" "$cmd" "$@"
+    ;;
+  sweep)
+    # Compare several diagnoses: which costs are structural (hot in
+    # every workload) and which belong to one workload.
+    exec python3 "$ROOT/scripts/sweep.py" sweep "$@"
     ;;
   verify)
     # aura-perf#55: gate a patch the user wrote, in an isolated copy.
@@ -505,6 +514,7 @@ case "$cmd" in
     target_type_rc=0
     symbolize_rc=0
     diagnose_rc=0
+    sweep_rc=0
     joint_rc=0
     if command -v python3 >/dev/null 2>&1; then
       python3 tests/bus_linger_test.py
@@ -620,6 +630,10 @@ case "$cmd" in
       # ranked instead of a single guess.
       python3 tests/diagnose_test.py
       diagnose_rc=$?
+      # Several diagnoses: the structural costs against the ones that
+      # belong to a single workload.
+      python3 tests/sweep_test.py
+      sweep_rc=$?
     fi
     set -e
     if [ "$rc" -ne 0 ]; then
@@ -734,6 +748,9 @@ case "$cmd" in
     fi
     if [ "$diagnose_rc" -ne 0 ]; then
       exit "$diagnose_rc"
+    fi
+    if [ "$sweep_rc" -ne 0 ]; then
+      exit "$sweep_rc"
     fi
     exit "$exit_rc"
     ;;

@@ -44,6 +44,12 @@
           "constraint" "file contents / stdout identical to baseline"
           "metric" "wall time drops >= 30% vs baseline"
           "risk" "partial-write and error paths must keep the same semantics")
+    "network-io-bound"
+    (hash "id" "cut-the-syscalls-per-request"
+          "change" "the time is in the socket path, not in a hot function: make fewer syscalls per request (read once and parse every command in the buffer, batch the replies, avoid a write per reply)"
+          "constraint" "every request still gets the same reply, byte for byte"
+          "metric" "syscalls per request drops >= 50%; wall time at the same request rate drops"
+          "risk" "batching changes when a reply is flushed; keep the same ordering and the same flush points")
     "cache-miss-bound"
     (hash "id" "locality-restructure"
           "change" "restructure the hot data for locality (SoA, blocking, prefetch the walk)"
@@ -63,26 +69,67 @@
           "metric" "n/a"
           "risk" "n/a")))
 
+; The edit site of one row: "file:line" when the row has source
+; evidence, the symbol when it has a name but no line, #f when neither.
+(define (perf:site-of r)
+  (if (hash? r)
+      (let ((f (hash-ref r "file" #f))
+            (l (hash-ref r "line" #f))
+            (s (hash-ref r "symbol" "")))
+        (cond ((and (string? f) (number? l))
+               (string-append f ":" (number->string l)))
+              ((and (string? s) (not (string=? s ""))
+                    (not (and (> (string-length s) 2)
+                              (string=? (substring s 0 2) "0x"))))
+               s)
+              (else #f)))
+      #f))
+
+; The candidate edit sites of a diagnosis: the rows in the target's own
+; code, hottest first, one entry per function. A single hot frame is
+; rarely the only place worth looking at, so the agent gets the ranked
+; list instead of a single guess.
+(define (perf:candidate-sites rows limit)
+  (let loop ((xs (if (list? rows) rows '())) (acc '()) (n 0))
+    (if (or (null? xs) (>= n limit))
+        (reverse acc)
+        (let* ((r (car xs))
+               (dso (hash-ref r "dso" ""))
+               (s (hash-ref r "symbol" ""))
+               (site (perf:site-of r))
+               (pct (hash-ref r "overhead_pct" 0)))
+          (if (and (hash? r)
+                   (not (string-contains? dso "libc"))
+                   (not (and (string? dso) (> (string-length dso) 0)
+                             (string-contains? dso "[")))
+                   (not (string-contains? s "@plt"))
+                   (not (and (string? s) (> (string-length s) 2)
+                             (string=? (substring s 0 2) "0x")))
+                   (not (string=? s ""))
+                   site)
+              (loop (cdr xs)
+                    (cons (hash "symbol" s
+                                "site" site
+                                "file" (hash-ref r "file" #f)
+                                "line" (hash-ref r "line" #f)
+                                "share_pct" pct
+                                "dso" dso)
+                          acc)
+                    (+ n 1))
+              (loop (cdr xs) acc n))))))
+
 ; Build the hypothesis list for one diagnosis.
 ; rows: symbolized rows; cls: perf:classify result; cmd: the target
 ; command string; baseline: (hash "wall-ms" n "output-hash" s) or #f.
+;
+; One hypothesis per candidate site, hottest first. The class gives the
+; change to try; the site gives where to try it.
 (define (perf:hypothesize rows cls cmd baseline)
   (let* ((class (hash-ref cls "class" "unknown"))
          (tpl (hash-ref (perf:hypothesis-templates) class
                         (hash-ref (perf:hypothesis-templates) "unknown")))
          (hot (hash-ref cls "hot" #f))
-         (site (if (hash? hot)
-                   (let ((f (hash-ref hot "file" #f))
-                         (l (hash-ref hot "line" #f))
-                         (s (hash-ref hot "symbol" "")))
-                     (cond ((and (string? f) (number? l))
-                            (string-append f ":" (number->string l)))
-                           ((and (string? s) (not (string=? s ""))
-                                 (not (and (> (string-length s) 2)
-                                           (string=? (substring s 0 2) "0x"))))
-                            s)
-                           (else #f)))
-                   #f))
+         (site (perf:site-of hot))
          (verify (if (and (string? cmd) (not (string=? cmd "")))
                      (string-append cmd "   # compare stdout and wall time against the baseline run")
                      #f))
@@ -90,14 +137,34 @@
                    (if (and (hash? baseline) (number? (hash-ref baseline "wall-ms" -1)))
                        (string-append m " (baseline wall-ms="
                                       (number->string (hash-ref baseline "wall-ms" -1)) ")")
-                       m))))
-    (list (hash "id" (hash-ref tpl "id" "hypothesis")
-                "edit_site" site
-                "edit_site_reason" (if site "hottest user frame with source evidence"
-                                       "no source line or user symbol in the evidence; rebuild with -g or collect a call-graph")
-                "change" (hash-ref tpl "change" "")
-                "constraint" (hash-ref tpl "constraint" "")
-                "metric" metric
-                "verify" verify
-                "risk" (hash-ref tpl "risk" "")
-                "class" class))))
+                       m)))
+         (candidates (perf:candidate-sites rows 5)))
+    (if (null? candidates)
+        (list (hash "id" (hash-ref tpl "id" "hypothesis")
+                    "edit_site" site
+                    "edit_site_reason" (if site "hottest user frame with source evidence"
+                                           "no source line or user symbol in the evidence; rebuild with -g or collect a call-graph")
+                    "change" (hash-ref tpl "change" "")
+                    "constraint" (hash-ref tpl "constraint" "")
+                    "metric" metric
+                    "verify" verify
+                    "risk" (hash-ref tpl "risk" "")
+                    "class" class))
+        (let loop ((cs candidates) (rank 1) (acc '()))
+          (if (null? cs)
+              (reverse acc)
+              (let ((c (car cs)))
+                (loop (cdr cs) (+ rank 1)
+                      (cons (hash "id" (hash-ref tpl "id" "hypothesis")
+                                  "edit_site" (hash-ref c "site" #f)
+                                  "edit_site_reason" "candidate frame in the target's own code, ranked by its share of the profile"
+                                  "change" (hash-ref tpl "change" "")
+                                  "constraint" (hash-ref tpl "constraint" "")
+                                  "metric" metric
+                                  "verify" verify
+                                  "risk" (hash-ref tpl "risk" "")
+                                  "class" class
+                                  "rank" rank
+                                  "symbol" (hash-ref c "symbol" "")
+                                  "share_pct" (hash-ref c "share_pct" 0))
+                            acc))))))))

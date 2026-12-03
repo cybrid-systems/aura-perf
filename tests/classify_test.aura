@@ -36,6 +36,18 @@
 (define none-rows (list (row "mystery_fn" "prog" 90)))
 (define none (perf:classify none-rows '()))
 
+; A server profile: most of the samples are in the kernel (the syscall
+; and softirq path), so the top row is a kernel symbol. The kernel row
+; is never the edit site, the class names the socket path, and the
+; kernel/user split says how much of the profile a change can move.
+(define srv-rows
+  (list (row "sock_def_readable" "[kernel.kallsyms]" 33.4)
+        (row "__arm64_sys_epoll_pwait" "[kernel.kallsyms]" 5.5)
+        (row "handle_softirqs" "[kernel.kallsyms]" 1.0)
+        (row "key_eq_hashed" "libaura_redis_core.so" 6.3 "file" "ar_core.c" "line" 423)
+        (row "parse_command" "libaura_redis_core.so" 4.5 "file" "ar_server.c" "line" 6627)))
+(define srv (perf:classify srv-rows '()))
+
 (display (list (hash-ref s1 "class")
                (hash-ref s1 "confidence")
                (hash-ref (hash-ref s1 "hot") "file")
@@ -46,4 +58,12 @@
                (hash-ref none "confidence")
                (perf:class-name? "linear-scan")
                (perf:class-name? "not-a-class")))
+(newline)
+
+(display (list (hash-ref srv "class")
+               (hash-ref (hash-ref srv "hot") "symbol")
+               (hash-ref (hash-ref srv "hot") "file")
+               (hash-ref (hash-ref srv "hot") "line")
+               (hash-ref srv "kernel-share")
+               (hash-ref srv "user-share")))
 (newline)

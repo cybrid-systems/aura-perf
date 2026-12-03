@@ -14,6 +14,11 @@ https://github.com/cybrid-systems/aura-perf).
    `--pid PID` for a running service). Read `out/diagnosis.json`:
    `bottleneck` (symbol, file:line, class), `hypotheses[]` (edit_site,
    change, constraint, metric, verify).
+   For a server, also read `bottleneck.kernel_share_pct` and
+   `bottleneck.user_share_pct`: the kernel owns most of a server's
+   samples, so the bottleneck is the hottest frame of your code, not
+   the top row of the profile. `hypotheses[]` is ranked — several
+   candidate sites, hottest first.
 4. Aura target, optimize: `aura-perf fix --target file.aura --cmd
    'aura file.aura'` — closed loop until intend met or budget spent;
    exit 0 met, 4 unmet. Review `out/spec.generated.aura`, edit, re-run

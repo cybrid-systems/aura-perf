@@ -45,6 +45,21 @@ sites and verify commands. It does not edit your code. `fix` runs the
 closed loop (trials in isolated worldlines, gate, KEEP/ROLLBACK) and
 writes `out/spec.generated.aura` you can edit and re-run.
 
+### Reading a server diagnosis
+
+`bottleneck.kernel_share_pct` and `bottleneck.user_share_pct` split
+the profile into the part the kernel owns (the syscall and softirq
+path) and the part your code owns. On a server the kernel usually owns
+most of it, so the bottleneck names the hottest frame **of your code**,
+not the top row of the profile.
+
+`hypotheses[]` is ranked (`rank` 1..n): one entry per candidate edit
+site in your code, hottest first, each with `edit_site` (`file:line`),
+`symbol` and `share_pct`. The `class` gives the change to try; the
+sites give where to try it. `class` is `network-io-bound` when the
+socket path dominates — the fix there is fewer syscalls per request,
+not a faster function.
+
 ## 3. Outputs
 
 Everything lands in `out/` **in your current directory** (`--out DIR`

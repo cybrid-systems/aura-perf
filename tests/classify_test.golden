@@ -1,1 +1,2 @@
 (linear-scan medium slow.c 7 repeated-rescan alloc-heavy unknown low #t #f)
+(network-io-bound key_eq_hashed ar_core.c 423 39.9 10.8)

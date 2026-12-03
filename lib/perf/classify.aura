@@ -51,10 +51,47 @@
             #t
             (loop (cdr xs))))))
 
+; A row in the kernel image or the vDSO. It is not the target's code:
+; nobody can edit it, so it is never the edit site. On a server most
+; of the samples land here (the syscall and softirq path), which is why
+; the split between kernel time and user time is reported separately.
+(define (perf:kernel-row? r)
+  (let ((dso (hash-ref r "dso" "")))
+    (and (string? dso)
+         (> (string-length dso) 0)
+         (= (perf:char-at dso 0) 91))))   ; '['
+
+; The share of the samples that ran in the kernel.
+(define (perf:kernel-share rows)
+  (let loop ((xs rows) (acc 0))
+    (if (null? xs)
+        acc
+        (loop (cdr xs)
+              (if (perf:kernel-row? (car xs))
+                  (+ acc (perf:row-pct (car xs)))
+                  acc)))))
+
+; The share that ran in the target's own code (not the kernel, not a
+; library): the part a change to this program can move.
+(define (perf:user-share rows)
+  (let loop ((xs rows) (acc 0))
+    (if (null? xs)
+        acc
+        (let* ((r (car xs))
+               (dso (hash-ref r "dso" "")))
+          (loop (cdr xs)
+                (if (and (not (perf:kernel-row? r))
+                         (not (string-contains? dso "libc")))
+                    (+ acc (perf:row-pct r))
+                    acc))))))
+
 ; The hottest row that is not a libc/library comparison function: the
 ; user-code candidate for the edit site. The symbolizer already names
 ; the function a sample really ran in (the leaf of the call-graph
 ; chain), so the row's symbol is the site; nothing here re-derives it.
+; Kernel rows are skipped: on a server they are the top rows, and
+; naming one as the bottleneck sends the agent into code it cannot
+; edit instead of the frame it can.
 (define (perf:hottest-user rows)
   (let loop ((xs rows) (best #f) (best-pct -1))
     (if (null? xs)
@@ -65,6 +102,7 @@
                (p (perf:row-pct r)))
           (if (and (> p best-pct)
                    (not (string-contains? dso "libc"))
+                   (not (perf:kernel-row? r))
                    (not (perf:sym-has? s "@plt"))
                    ; A raw address is not a name: the target's code was
                    ; not symbolized, so it cannot be the edit site.
@@ -151,6 +189,36 @@
             (string-append "io share="
                            (number->string (perf:share-of rows (list "sys_read" "sys_write" "vfs_read" "vfs_write" "ext4_" "xfs_" "io_schedule" "copy_user")))
                            "%")))
+    ; network-io-bound: a server whose time is in the socket path
+    ; (epoll, send/recv, the softirq receive path). The kernel owns
+    ; this time, so the fix is not in the hot frame: it is in how many
+    ; syscalls the program makes per request. The class names that,
+    ; so the agent does not go looking for a function to optimize.
+    (hash "name" "network-io-bound"
+          "test"
+          (lambda (rows plt)
+            (>= (perf:kernel-share rows) 40)
+            (and (>= (perf:share-of rows (list "sock_def_readable" "sock_sendmsg" "sock_recvmsg"
+                                               "tcp_sendmsg" "tcp_recvmsg" "tcp_push"
+                                               "epoll_wait" "epoll_pwait" "inet_sendmsg"
+                                               "netif_receive_skb" "process_backlog"
+                                               "handle_softirqs" "__arm64_sys_"
+                                               "__x64_sys_" "sys_sendto" "sys_recvfrom")) 10)
+                 (>= (perf:user-share rows) 1)))
+          "evidence"
+          (lambda (rows plt)
+            (string-append "kernel share="
+                           (number->string (perf:kernel-share rows))
+                           "% user share="
+                           (number->string (perf:user-share rows))
+                           "% socket path="
+                           (number->string (perf:share-of rows (list "sock_def_readable" "sock_sendmsg" "sock_recvmsg"
+                                                                     "tcp_sendmsg" "tcp_recvmsg" "tcp_push"
+                                                                     "epoll_wait" "epoll_pwait" "inet_sendmsg"
+                                                                     "netif_receive_skb" "process_backlog"
+                                                                     "handle_softirqs" "__arm64_sys_"
+                                                                     "__x64_sys_" "sys_sendto" "sys_recvfrom")))
+                           "%")))
     ; cache-miss-bound: the profile says so via counters (rows carry
     ; cache-miss overhead when perf mem fed them); otherwise not claimed.
     (hash "name" "cache-miss-bound"
@@ -189,7 +257,8 @@
             #t
             (loop (cdr xs))))))
 
-; -> (hash "class" … "class_evidence" … "confidence" … "hot" row-or-#f)
+; -> (hash "class" … "class_evidence" … "confidence" … "hot" row-or-#f
+;             "kernel-share" … "user-share" …)
 (define (perf:classify rows plt)
   (let ((rs (if (list? rows) rows '()))
         (pl (if (list? plt) plt '())))
@@ -198,12 +267,16 @@
           (hash "class" "unknown"
                 "class_evidence" "no rule matched; collect more evidence (call-graph, counters, scale probe)"
                 "confidence" "low"
-                "hot" (perf:hottest-user rs))
+                "hot" (perf:hottest-user rs)
+                "kernel-share" (perf:kernel-share rs)
+                "user-share" (perf:user-share rs))
           (let ((rule (car xs)))
             (if ((hash-ref rule "test") rs pl)
                 (hash "class" (hash-ref rule "name" "unknown")
                       "class_evidence" ((hash-ref rule "evidence") rs pl)
                       "confidence" (if (>= (perf:share-of rs (list (perf:row-sym (or (perf:hottest-user rs) (hash))))) 25)
                                        "high" "medium")
-                      "hot" (perf:hottest-user rs))
+                      "hot" (perf:hottest-user rs)
+                      "kernel-share" (perf:kernel-share rs)
+                      "user-share" (perf:user-share rs))
                 (loop (cdr xs))))))))

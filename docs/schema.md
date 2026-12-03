@@ -65,10 +65,28 @@ prints it live.
 
 ## diagnose (`kind=diagnosis`)
 
-`bottleneck` `{symbol, file, line, share_pct, class, class_evidence}`,
-`evidence` `{top[], callers[], degraded}`, `hypotheses[]`
-`{id, edit_site, change, constraint, metric, verify, risk}`,
-`confidence` (`high|medium|low`), `unknowns[]`.
+`bottleneck` `{symbol, file, line, share_pct, class, class_evidence,
+kernel_share_pct, user_share_pct}`, `evidence` `{top[], callers[],
+degraded}`, `hypotheses[]`
+`{id, edit_site, change, constraint, metric, verify, risk, rank, symbol,
+share_pct}`, `confidence` (`high|medium|low`), `unknowns[]`.
+
+**The kernel/user split.** `kernel_share_pct` is the share of the samples
+that ran in the kernel image; `user_share_pct` is the share that ran in
+the target's own code. On a server the kernel owns most of the time
+(the syscall and softirq path), so the top row of the profile is a
+kernel symbol nobody can edit. The bottleneck therefore names the
+hottest frame **of the target's own code**, and the two shares say how
+much of the profile a change to the program can move at all.
+
+**`hypotheses[]` is ranked.** One entry per candidate edit site in the
+target's own code, hottest first (`rank` 1..n), each with the site's
+`file:line` (`edit_site`), its `symbol` and its `share_pct`. The
+`class` gives the change to try; the site gives where to try it.
+
+`class` is `network-io-bound` when the profile is dominated by the
+socket path (the kernel owns the time, the fix is fewer syscalls per
+request, not a hot function).
 
 ## diff / query (`kind=cct-diff` / `cct-query`)
 

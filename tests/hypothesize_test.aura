@@ -27,3 +27,26 @@
                (hash-ref bare "edit_site")
                (string-contains? (hash-ref bare "edit_site_reason") "rebuild")))
 (newline)
+
+; A server profile: the ranked list names every candidate site in the
+; target's own code, hottest first, and never a kernel symbol.
+(define srv-rows
+  (list (hash "symbol" "sock_def_readable" "dso" "[kernel.kallsyms]" "overhead_pct" 33.4)
+        (hash "symbol" "key_eq_hashed" "dso" "libaura_redis_core.so" "overhead_pct" 6.3
+              "file" "ar_core.c" "line" 423)
+        (hash "symbol" "parse_command" "dso" "libaura_redis_core.so" "overhead_pct" 4.5
+              "file" "ar_server.c" "line" 6627)))
+(define srv-cls (perf:classify srv-rows '()))
+(define srv-hyps (perf:hypothesize srv-rows srv-cls "redis-server" #f))
+(define (sites hs)
+  (let loop ((ys hs) (acc '()))
+    (if (null? ys)
+        (reverse acc)
+        (loop (cdr ys) (cons (hash-ref (car ys) "edit_site") acc)))))
+(display (list (hash-ref srv-cls "class")
+               (length srv-hyps)
+               (sites srv-hyps)
+               (hash-ref (car srv-hyps) "rank")
+               (hash-ref (car srv-hyps) "symbol")
+               (hash-ref (car srv-hyps) "share_pct")))
+(newline)

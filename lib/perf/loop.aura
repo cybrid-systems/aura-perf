@@ -585,6 +585,7 @@
       (let loop ((xs trialable))
         (if (null? xs)
             results
+          (begin
             (let* ((id (hash-ref (car xs) "id" ""))
                    (result (perf:find-result results id)))
               (if (not result)
@@ -594,6 +595,7 @@
                     (perf:bump buf "rollback")
                     (perf:audit-decision (perf:cand-target spec (car xs))
                                          "ROLLBACK" "missing-result" (hash "id" id)))
+                (begin
                   (hash-set! result "site" (perf:candidate-site (car xs)))
                   (hash-set! result "sites" (perf:cand-sites (car xs)))
                   (perf:tag-result! result (car xs))
@@ -767,10 +769,12 @@
                                                         (hash-ref spec "hot-node" "")
                                                         id
                                                         (perf:short-reason reason)
-                                                        (hash-ref spec "profile-fp" ""))))))))
-              (let ((res (loop (cdr xs))))
-                (perf:bus-task-close bus task (length res) (perf:any-infra? res))
-                res))))))
+                                                        (hash-ref spec "profile-fp" ""))))))
+                )))
+            (let ((res (loop (cdr xs))))
+              (perf:bus-task-close bus task (length res) (perf:any-infra? res))
+              res)
+          ))))))
 
 (define (perf:best-passing spec results baseline pct . rest)
   (let ((raw (if (pair? rest) (car rest) #f)))

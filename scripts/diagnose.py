@@ -190,6 +190,14 @@ def main():
         share = sum(r.get("overhead_pct", 0) for r in rows
                     if any(k in (r.get("symbol") or "") for k in ("strcmp", "memcmp", "strncmp"))) or share
 
+    # The kernel/user split. On a server most samples run in the kernel
+    # (the syscall and softirq path), so an agent that only sees the
+    # top row cannot tell "my code is slow" from "the kernel is doing
+    # the socket work". Both numbers are reported: the part a change to
+    # the program can move, and the part it cannot.
+    kernel_share = round(float(cls.get("kernel-share") or 0), 2)
+    user_share = round(float(cls.get("user-share") or 0), 2)
+
     bottleneck = {"symbol": hot.get("symbol"),
                   "symbol_short": hot.get("symbol_short"),
                   "file": hot.get("file"), "line": hot.get("line"),
@@ -197,7 +205,9 @@ def main():
                   "class": cls.get("class", "unknown"),
                   "class_evidence": cls.get("class_evidence", ""),
                   "inlined_into": hot.get("inlined_into", []),
-                  "callers": hot.get("callers", [])}
+                  "callers": hot.get("callers", []),
+                  "kernel_share_pct": kernel_share,
+                  "user_share_pct": user_share}
     if not bottleneck["file"]:
         if any(r.get("addr") for r in rows) or (bottleneck["symbol"] and not hot.get("file")):
             if "no-debuginfo" not in unknowns:

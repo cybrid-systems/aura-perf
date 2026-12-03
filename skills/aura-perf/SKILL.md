@@ -52,6 +52,9 @@ sites give where to try it.
   request, not a faster function.
 - `gc/runtime` — the interpreter dominates: the program runs ON an
   Aura runtime, and the runtime's own frames are the cost.
+- `fiber-handoff` — `futex_wake` dominates: the runtime is handing a
+  fiber to another worker, so the cost is the handoff, not a hot
+  frame and not a lock you hold.
 - `lock-contention` — a lock dominates: shrink the critical section or
   shard it.
 

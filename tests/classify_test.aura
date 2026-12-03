@@ -80,3 +80,23 @@
 (display (list (hash-ref interp "class")
                (hash-ref interp "confidence")))
 (newline)
+
+; A fiber handoff: futex_wake dominates. That is the runtime handing a
+; fiber to another worker, not a lock the program holds, so it gets its
+; own class.
+(define handoff-rows
+  (list (row "futex_wake" "[kernel.kallsyms]" 23.0)
+        (row "futex_wait" "[kernel.kallsyms]" 2.0)
+        (row "aura::compiler::Evaluator@aura.compiler.evaluator::eval_flat_body(aura::ast::FlatAST&, unsigned)" "aura" 4.4)))
+(define handoff (perf:classify handoff-rows '()))
+
+; A lock the program really holds: futex_wake is not the story.
+(define lock-rows
+  (list (row "pthread_mutex_lock" "libc.so.6" 20.0)
+        (row "futex_wait" "[kernel.kallsyms]" 8.0)
+        (row "work" "prog" 10.0)))
+(define lock (perf:classify lock-rows '()))
+
+(display (list (hash-ref handoff "class")
+               (hash-ref lock "class")))
+(newline)

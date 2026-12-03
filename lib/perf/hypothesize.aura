@@ -50,6 +50,12 @@
           "constraint" "every request still gets the same reply, byte for byte"
           "metric" "syscalls per request drops >= 50%; wall time at the same request rate drops"
           "risk" "batching changes when a reply is flushed; keep the same ordering and the same flush points")
+    "fiber-handoff"
+    (hash "id" "stop-paying-for-the-handoff"
+          "change" "the time is in the fiber handoff (futex_wake), not in the hot frame: serve without handing the fiber to another worker (one worker, or no per-request spawn)"
+          "constraint" "every request still gets the same reply, byte for byte"
+          "metric" "futex_wake share drops below 5%; wall time at the same request rate drops"
+          "risk" "serving without the handoff serializes the work; the request rate may not hold")
     "cache-miss-bound"
     (hash "id" "locality-restructure"
           "change" "restructure the hot data for locality (SoA, blocking, prefetch the walk)"

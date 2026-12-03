@@ -169,15 +169,41 @@
             (string-append "allocator share="
                            (number->string (perf:share-of rows (list "malloc" "free" "realloc" "calloc" "_int_malloc" "_int_free" "arena_" "gc_")))
                            "%")))
-    ; lock-contention: spin/mutex/futex symbols dominate.
+    ; fiber-handoff: the runtime is handing a fiber to another worker.
+    ; The time is in futex_wake, which is the handoff itself -- not a
+    ; lock the program holds, and not the frame that is hot. The fix is
+    ; to stop paying for the handoff (one worker, or serve without the
+    ; handoff), so the class has to say that.
+    (hash "name" "fiber-handoff"
+          "test"
+          (lambda (rows plt)
+            (and (>= (perf:share-of rows (list "futex_wake")) 15)
+                 (>= (perf:share-of rows (list "futex" "mutex" "pthread_mutex" "spin_lock")) 15)))
+          "evidence"
+          (lambda (rows plt)
+            (string-append "futex_wake share="
+                           (number->string (perf:share-of rows (list "futex_wake")))
+                           "% (a fiber handoff, not a lock the program holds)")))
+    ; lock-contention: a lock dominates.
+    ;
+    ; `futex_wake` is not a lock the program holds: it is the runtime
+    ; handing a fiber to another worker. A profile whose futex share is
+    ; mostly futex_wake is therefore not "lock contention" -- the
+    ; program is paying for a fiber handoff per request, which is a
+    ; different fix (serve without the handoff, or use one worker).
     (hash "name" "lock-contention"
           "test"
           (lambda (rows plt)
-            (>= (perf:share-of rows (list "spin_lock" "mutex" "futex" "pthread_mutex" "rwsem" "queued_spin")) 25))
+            (let ((share (perf:share-of rows (list "spin_lock" "mutex" "futex" "pthread_mutex" "rwsem" "queued_spin"))))
+              (and (>= share 25)
+                   (or (< share 5)
+                       (< (perf:share-of rows (list "futex_wake")) share)))))
           "evidence"
           (lambda (rows plt)
             (string-append "lock share="
                            (number->string (perf:share-of rows (list "spin_lock" "mutex" "futex" "pthread_mutex" "rwsem" "queued_spin")))
+                           "% futex_wake share="
+                           (number->string (perf:share-of rows (list "futex_wake")))
                            "%")))
     ; syscall/io-bound: kernel IO and syscall paths dominate.
     (hash "name" "syscall/io-bound"

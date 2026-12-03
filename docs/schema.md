@@ -86,7 +86,9 @@ target's own code, hottest first (`rank` 1..n), each with the site's
 
 `class` is `network-io-bound` when the profile is dominated by the
 socket path (the kernel owns the time, the fix is fewer syscalls per
-request, not a hot function).
+request, not a hot function), and `fiber-handoff` when `futex_wake`
+dominates (the runtime is handing a fiber to another worker; the cost
+is the handoff, not a hot frame and not a lock the program holds).
 
 ## diff / query (`kind=cct-diff` / `cct-query`)
 

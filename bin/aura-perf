@@ -94,6 +94,12 @@ aura-perf - an optimization runtime for agents
              hot in more than one workload (structural) from the ones
              hot in one (that workload's own cost)
              aura-perf sweep out/rounds/*/diagnosis.json [--json]
+  campaign-summary
+             read a server campaign directory back into one document: the
+             structural costs (hot in more than one workload) against the
+             workload-specific ones, and start_here -- the first
+             structural hotspot and its edit sites
+             aura-perf campaign-summary out/campaign [--json] [--top N]
   query      CCT queries over one profile/evidence JSON (#53)
              aura-perf query FILE.json --hot N | --subtree NODE | --callers SYM
   eval       run the one-sentence scenario regression set (#57)
@@ -281,6 +287,11 @@ case "$cmd" in
     # Compare several diagnoses: which costs are structural (hot in
     # every workload) and which belong to one workload.
     exec python3 "$ROOT/scripts/sweep.py" sweep "$@"
+    ;;
+  campaign-summary)
+    # Read a campaign directory back into one document, with
+    # start_here: the first structural hotspot and its edit sites.
+    exec python3 "$ROOT/examples/server-campaign/summarise.py" "$@"
     ;;
   verify)
     # aura-perf#55: gate a patch the user wrote, in an isolated copy.

@@ -72,8 +72,10 @@ aura-perf envelope (`schema_version`, `kind=campaign-summary`, `ok`,
 aura-perf document:
 
 ```sh
-python3 summarise.py out/campaign --json
+aura-perf campaign-summary out/campaign --json
 ```
+
+(`python3 summarise.py out/campaign --json` is the same thing.)
 
 `start_here` names the symbol, the edit sites and why it was picked.
 `structural[]` and `workload_specific[]` separate the program's own

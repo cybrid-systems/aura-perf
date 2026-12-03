@@ -156,8 +156,10 @@ while [ "$(date +%s)" -lt "$END" ]; do
   loadpid=$!
   # Let the load run before the profile window opens: the first moments
   # after a fresh start are the server's own warm-up, not the workload's
-  # steady state, and a profile taken there says nothing.
-  sleep 5
+  # steady state, and a profile taken there says nothing (it can even
+  # catch the server before it has any work to do, which yields no
+  # samples at all).
+  sleep 8
 
   "$PERF" diagnose --pid "$pid" --seconds "$SECS" --out "$dir" --json \
       > "$dir/diagnosis.json" 2> "$dir/diagnose.err"

@@ -27,6 +27,30 @@ https://github.com/cybrid-systems/aura-perf).
    `aura-perf verify --patch p.diff --build '<build cmd>' --cmd <cmd>`
    — KEEP only if output unchanged and faster; original dir untouched.
 6. Compare runs: `aura-perf diff a/profile.json b/profile.json`.
+7. A server over hours: `examples/server-campaign` runs the target
+   under several load shapes and separates the structural costs (hot in
+   every load) from the workload-specific ones (hot in one). One
+   profile cannot tell them apart; several can.
+
+## Reading a server diagnosis
+
+`bottleneck.kernel_share_pct` and `bottleneck.user_share_pct` split the
+profile into the part the kernel owns (the syscall and softirq path)
+and the part your code owns. On a server the kernel usually owns most
+of it, so the bottleneck names the hottest frame **of your code** — not
+the top row of the profile, which is a kernel symbol nobody can edit.
+
+`hypotheses[]` is ranked (`rank` 1..n): one entry per candidate edit
+site in your code, hottest first, each with `edit_site` (`file:line`),
+`symbol` and `share_pct`. The `class` gives the change to try; the
+sites give where to try it.
+
+- `network-io-bound` — the socket path dominates: fewer syscalls per
+  request, not a faster function.
+- `gc/runtime` — the interpreter dominates: the program runs ON an
+  Aura runtime, and the runtime's own frames are the cost.
+- `lock-contention` — a lock dominates: shrink the critical section or
+  shard it.
 
 ## Contract
 

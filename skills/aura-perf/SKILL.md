@@ -51,7 +51,9 @@ sites give where to try it.
 - `network-io-bound` — the socket path dominates: fewer syscalls per
   request, not a faster function.
 - `gc/runtime` — the interpreter dominates: the program runs ON an
-  Aura runtime, and the runtime's own frames are the cost.
+  Aura runtime, and the runtime's own frames are the cost. Every `aura::`
+  frame counts, not just the compiler's: a program whose time is in the
+  AST builder or the parser is still the runtime's cost.
 - `fiber-handoff` — `futex_wake` dominates: the runtime is handing a
   fiber to another worker, so the cost is the handoff, not a hot
   frame and not a lock you hold.

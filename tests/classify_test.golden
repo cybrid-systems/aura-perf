@@ -2,3 +2,4 @@
 (network-io-bound key_eq_hashed ar_core.c 423 39.9 10.8)
 (gc/runtime medium)
 (fiber-handoff lock-contention)
+gc/runtime

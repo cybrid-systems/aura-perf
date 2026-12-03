@@ -100,3 +100,32 @@
 (display (list (hash-ref handoff "class")
                (hash-ref lock "class")))
 (newline)
+
+; A program whose cost is in the Aura runtime OUTSIDE the compiler
+; subsystem -- here the AST builder and the parser, which is where a
+; large parse spends its time. The gc/runtime rule used to match only
+; aura::compiler:: and aura::runtime::, so a profile made of these
+; frames counted 0% and fell through to unknown, even though every row
+; is the Aura runtime. These rows are the real ones of a
+; 150000-define parse.
+(define ast-rows
+ (list (row "aura::ast::FlatAST@aura.core.ast::assemble_nodeview(unsigned int) const" "aura" 12.42)
+       (row "aura::ast::FlatAST@aura.core.ast::get(unsigned int) const" "aura" 7.96)
+       (row "aura::compiler::file_reclaim_mark_value(aura::compiler::types::EvalValue)" "aura" 4.72)
+       (row "aura::ast::cow::AtomicTrackedColumn<unsigned char>::push_back(unsigned char)" "aura" 3.50)
+       (row "aura::ast::FlatAST@aura.core.ast::add_node(aura::ast::NodeTag, aura::ast::SyntaxMetadata)" "aura" 3.10)
+       (row "void aura::ast::cow::TrackedColumn<unsigned int, std::vector<unsigned int> >::push_back(unsigned int)" "aura" 2.56)
+       (row "aura::ast::FlatAST@aura.core.ast::size() const" "aura" 2.42)
+       (row "aura::parser::detail::parse_list(aura::parser::detail::ParserState&)" "aura" 2.14)
+       (row "aura::ast::FlatAST@aura.core.ast::release_children_for_teardown()" "aura" 1.22)
+       (row "aura::core::StringPool@aura.core.ast::intern(std::string_view<char>)" "aura" 4.20)
+       (row "aura::diag::SourceLocation@aura.diag.diagnostics::format() const" "aura" 3.80)
+       (row "aura::runtime::Fiber@aura.runtime.fiber::resume()" "aura" 3.60)
+       (row "std::_Hashtable<unsigned long, unsigned long, std::allocator<unsigned long> >" "libstdc++.so.6" 4.05)
+       (row "__memcmpeq" "[kernel.kallsyms]" 3.04)
+       (row "cfree" "[kernel.kallsyms]" 2.63)
+       (row "other" "prog" 41.54)))
+(define ast (perf:classify ast-rows '()))
+
+(display (hash-ref ast "class"))
+(newline)

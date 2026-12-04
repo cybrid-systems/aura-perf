@@ -134,7 +134,7 @@ Environment:
                    them, and the model never keeps one. Unset, no call is
                    made. The key is written to no report and no file.
   LLM_BASE_URL     an OpenAI-compatible base, e.g. https://api.minimax.cn/v1
-  LLM_MODEL        the model id, e.g. MiniMax-M3.1-Flash
+  LLM_MODEL        the model id, e.g. MiniMax-M4
   LLM_TIMEOUT      seconds per call (default 120)
 
 An external spec is a normal Aura file. It names the target program, the

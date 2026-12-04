@@ -9,7 +9,7 @@
 ; The wiring is the environment, under the names std/llm reads:
 ;   LLM_API_KEY    the key. aura-perf never writes it anywhere.
 ;   LLM_BASE_URL   the OpenAI-compatible base, e.g. https://api.minimax.cn/v1
-;   LLM_MODEL      the model id, e.g. MiniMax-M3.1-Flash
+;   LLM_MODEL      the model id, e.g. MiniMax-M4
 ; A key without an endpoint or a model is not used: it is never sent to
 ; std/llm's default provider. Without all three the proposer answers
 ; no-provider, and the round runs on perf:rule-propose alone.
@@ -105,7 +105,7 @@
 ; wiring a provider is exported variables and no spec change:
 ;   LLM_API_KEY   the key. aura-perf never writes it anywhere.
 ;   LLM_BASE_URL  the OpenAI-compatible base, e.g. https://api.minimax.cn/v1
-;   LLM_MODEL     the model id, e.g. MiniMax-M3.1-Flash
+;   LLM_MODEL     the model id, e.g. MiniMax-M4
 ;   LLM_TIMEOUT   seconds per call
 (define (perf:llm-options spec)
   (let ((opts (let ((o (hash-ref spec "llm" #f))) (if (hash? o) o (hash))))

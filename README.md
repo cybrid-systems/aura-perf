@@ -153,7 +153,7 @@ budget still decide. Enable it with three variables:
 ```sh
 export LLM_API_KEY=...
 export LLM_BASE_URL=https://api.minimax.cn/v1
-export LLM_MODEL=MiniMax-M3.1-Flash
+export LLM_MODEL=MiniMax-M4
 aura-perf autotune
 ```
 

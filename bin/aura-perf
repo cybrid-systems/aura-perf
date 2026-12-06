@@ -159,7 +159,7 @@ aura_bin() {
   if [ -z "${AURA_PERF_NO_INSTALLED:-}" ] && [ -x "$HOME/.local/share/aura-perf/.aura/bin/aura" ]; then
     printf '%s\n' "$HOME/.local/share/aura-perf/.aura/bin/aura"; return 0
   fi
-  if [ -x "$HOME/aura/bin/aura" ]; then printf '%s\n' "$HOME/aura/bin/aura"; return 0; fi
+  if [ -x "$HOME/code/aura/bin/aura" ]; then printf '%s\n' "$HOME/code/aura/bin/aura"; return 0; fi
   return 1
 }
 

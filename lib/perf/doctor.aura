@@ -352,6 +352,39 @@
 
 ; -- sources -----------------------------------------------------------
 
+; SPE is an arm64 hardware PMU. The kernel registers arm_spe_0 only when
+; the CPU implements it and firmware describes the interrupt; a VM adds
+; the hypervisor pass-through requirement. No package installs it.
+(define (perf:doctor-arch)
+  (shell "uname -m > /tmp/aura-perf-doctor-arch.txt 2>/dev/null")
+  (perf:doctor-trim (perf:read-text "/tmp/aura-perf-doctor-arch.txt")))
+
+(define (perf:doctor-spe-type)
+  (let ((t (perf:read-text "/sys/bus/event_source/devices/arm_spe_0/type")))
+    (if (string=? (perf:doctor-trim t) "")
+        (perf:read-text "/sys/devices/arm_spe_0/type")
+        t)))
+
+(define (perf:doctor-spe)
+  (let* ((override (getenv "AURA_PERF_DOCTOR_SPE"))
+         (forced (and (string? override) (not (string=? override ""))))
+         (present (cond ((and forced (string=? override "1")) #t)
+                        ((and forced (string=? override "0")) #f)
+                        (else (not (string=? (perf:doctor-trim
+                                              (perf:doctor-spe-type))
+                                            "")))))
+         (arch (perf:doctor-arch))
+         (arm (or (string=? arch "aarch64") (string=? arch "arm64"))))
+    (cond (present
+           (hash "state" "ok" "why" "" "fix" ""))
+          ((not arm)
+           (hash "state" "not-on-this-arch"
+                 "why" "SPE is an arm64 PMU" "fix" ""))
+          (else
+           (hash "state" "missing"
+                 "why" "no arm_spe PMU: needs SPE hardware, a firmware description, or a hypervisor that passes it through"
+                 "fix" "sudo modprobe arm_spe_pmu")))))
+
 (define (perf:doctor-sources tools perms)
   (let* ((perf-tool (perf:doctor-tool-ref tools "perf"))
          (perf-state (hash-ref perf-tool "state" "missing"))
@@ -360,7 +393,8 @@
          (bpf-tool (perf:doctor-tool-ref tools "bpftrace"))
          (bpf-state (hash-ref bpf-tool "state" "missing"))
          (ftrace (hash-ref (hash-ref perms "ftrace" (hash)) "state" "unknown"))
-         (events (hash-ref (hash-ref perms "perf-events" (hash)) "state" "unknown")))
+         (events (hash-ref (hash-ref perms "perf-events" (hash)) "state" "unknown"))
+         (spe (perf:doctor-spe)))
     (list
       (hash "name" "pmu"
             "state" (cond ((string=? perf-state "ok") "ok")
@@ -369,6 +403,12 @@
             "via" "perf stat"
             "wired" #t
             "why" (if (string=? events "restricted") "perf-events restricted" ""))
+      (hash "name" "spe"
+            "state" (hash-ref spe "state" "missing")
+            "via" "perf record -e arm_spe_0"
+            "wired" (if (string=? (hash-ref spe "state" "") "ok") #t #f)
+            "why" (hash-ref spe "why" "")
+            "fix" (hash-ref spe "fix" ""))
       (hash "name" "region"
             "state" "ok" "via" "target regions" "wired" #t "why" "")
       (hash "name" "auto-probe"
@@ -523,7 +563,10 @@
                  " wired=" (perf:doctor-bool (hash-ref s "wired" #f))
                  (if (string=? (hash-ref s "why" "") "")
                      ""
-                     (string-append " why=\"" (hash-ref s "why" "") "\""))))
+                     (string-append " why=\"" (hash-ref s "why" "") "\""))
+                 (if (string=? (hash-ref s "fix" "") "")
+                     ""
+                     (string-append " fix=\"" (hash-ref s "fix" "") "\""))))
 
 (define (perf:doctor-perm-line name p)
   (string-append "perm " name

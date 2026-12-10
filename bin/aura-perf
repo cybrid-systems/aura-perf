@@ -64,6 +64,9 @@ aura-perf - an optimization runtime for agents
   mem        perf mem sampled symbols and overhead
              aura-perf mem --file mem.txt
              aura-perf mem -- COMMAND [ARGS...]  (perf + permission)
+  spe        Arm SPE load latency by symbol (arm64 hardware)
+             aura-perf spe --file spe.txt
+             aura-perf spe -- COMMAND [ARGS...]  (perf + permission)
   cachestat  bcc page-cache hits/misses and hit ratio
              aura-perf cachestat --file cachestat.txt
              aura-perf cachestat --seconds N  (bcc + permission)
@@ -459,6 +462,9 @@ case "$cmd" in
   mem)
     exec sh "$ROOT/scripts/native-mem.sh" "$@"
     ;;
+  spe)
+    exec sh "$ROOT/scripts/native-spe.sh" "$@"
+    ;;
   cachestat)
     exec sh "$ROOT/scripts/native-cachestat.sh" "$@"
     ;;
@@ -511,6 +517,7 @@ case "$cmd" in
     offcpu_cli_rc=0
     c2c_cli_rc=0
     mem_cli_rc=0
+    spe_cli_rc=0
     cachestat_cli_rc=0
     bcchist_cli_rc=0
     profile_cli_rc=0
@@ -592,6 +599,9 @@ case "$cmd" in
       # perf mem sampled symbols and its permission gate.
       python3 tests/mem_cli_test.py
       mem_cli_rc=$?
+      # Arm SPE report parsing, the no-PMU ask and the permission gate.
+      python3 tests/spe_cli_test.py
+      spe_cli_rc=$?
       # bcc cachestat and its permission gate.
       python3 tests/cachestat_cli_test.py
       cachestat_cli_rc=$?
@@ -719,6 +729,9 @@ case "$cmd" in
     fi
     if [ "$mem_cli_rc" -ne 0 ]; then
       exit "$mem_cli_rc"
+    fi
+    if [ "$spe_cli_rc" -ne 0 ]; then
+      exit "$spe_cli_rc"
     fi
     if [ "$cachestat_cli_rc" -ne 0 ]; then
       exit "$cachestat_cli_rc"

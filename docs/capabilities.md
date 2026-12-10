@@ -521,6 +521,43 @@ hist unit=usecs bucket=4-7 count=3
 
 `RUNQLAT_BIN` / `BIOLATENCY_BIN` 可以指向替代二进制（测试里用假工具）。
 
+### 12m. Arm SPE：load latency 也是值
+
+`aura-perf spe` 把 Arm Statistical Profiling Extension 的采样收成摘要加符号行：
+
+```
+spe event=arm_spe_0// samples=750 rows=2 avg-weight=140 lost=2
+spesym [.] hot_load samples=450 overhead-pct=60 weight=100
+spesym [.] cold_store samples=300 overhead-pct=40 weight=200
+```
+
+- **两种入口。** `aura-perf spe --file spe.txt` 只解析已有报告；
+  `aura-perf spe -- COMMAND [ARGS...]` 用 `perf record -e arm_spe_0/`
+  采集命令，再跑
+  `perf report --stdio --itrace=i1i -s symbol -F overhead,sample,weight1 -t '|'`。
+- **`--itrace=i1i` 是去重条件。** 默认的 `perf report` 按 load / store /
+  tlb-access 等分组，同一 SPE 记录可以出现在多组；直接相加会重复计数。
+  `i1i` 只生成唯一的 instructions 组。`--file` 因此吃的是这条命令的输出。
+- **weight 是 perf 的 weight，不是编造的纳秒。** `Weight1` 是 perf 对每个
+  符号算的平均 weight；arm_spe 把 SPE latency 放在 weight 里，单位由
+  实现定义。运行时原样输出，不换算。
+  没有 weight 字段时是 `-1`，不是 0。
+- **缺的计数不补。** 没有符号行、没有 `# Samples`、没有 weight，都保持
+  `-1`；整个报告不可用时是 `spe unavailable reason=no-report`，退出 1。
+- **没有 PMU 是显式的。** 没有 perf：`spe unavailable reason=no-perf
+  command="aura-perf doctor --install" fallback=profile`，退出 3。
+  perf 在但 `perf list` 和 `/sys/bus/event_source/devices/arm_spe_0`
+  都没有 SPE：`spe unavailable reason=no-spe ... command="sudo modprobe
+  arm_spe_pmu"`，退出 3；记录到一半权限失败：`spe blocked
+  reason=permission ...`，退出 4。SPE 是硬件能力，装包不会产生 PMU；
+  VM 还需要 hypervisor 透传。
+- **不是每轮都开。** round 走 profile/CCT；SPE 是 agent 针对 load latency
+  的诊断入口。`doctor` 的 `source spe` 说 PMU 在不在、是否 wired；
+  `sysinfo` 的 `spe` / `spe-why` / `spe-fix` 给出同一事实。
+
+`AURA_PERF_SPE_EVENT` 可以覆盖事件名（默认从 `perf list` 取
+`arm_spe_0/`），`AURA_PERF_SPE_PERIOD` 是 `-c` 采样间隔（默认 1000）。
+
 ### 13. 模型提议者只提议
 
 `perf:llm-propose` 经 `std/llm` 的 `llm:chat` 问一次模型（aura-perf#29）。接线（三个环境变量）和调用预算写在 README 的「模型提议者」里。这里是边界：
@@ -561,7 +598,7 @@ Trial 在子进程的 `evo:trial` 里做，live 指纹不变；过门才在父�
 
 ### 机器层探针还没采样
 
-`perf c2c`、`perf mem`、`perf sched` 只回答子命令是否存在；`doctor` 把它们标成 `wired=no`。cache-to-cache、SPE、跨 die 的命中数没有测到就是 `skipped`，没有 0。bpftrace 未安装就不运行，安装了也还没有 adapter。
+`perf c2c`、`perf mem`、`perf sched` 只回答子命令是否存在；`doctor` 把它们标成 `wired=no`。cache-to-cache、跨 die 的命中数没有测到就是 `skipped`，没有 0。SPE 见 12m：PMU 不在时 `source spe` 和 `sysinfo` 都写 `missing` / `not-found`。bpftrace 未安装就不运行，安装了也还没有 adapter。
 
 ## 未开始
 

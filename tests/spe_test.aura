@@ -1,0 +1,62 @@
+(require "std/string" all:)
+(require "lib/perf/spe" all:)
+(require "lib/perf/sysinfo" all:)
+
+(define (check label ok)
+  (if ok #t (error (string-append "spe: " label))))
+
+(define text "# Samples: 750 of event 'arm_spe_0//'\n\
+# Event count (approx.): 750000\n\
+# Total Lost Samples: 2\n\
+#\n\
+# Overhead|     Samples| Weight1|Symbol\n\
+# ........|  ............|  ........|......\n\
+#\n\
+ 60.00% | 450        | 100    |[.] hot_load\n\
+ 40.00% | 300        | 200    |[.] cold_store\n")
+
+(define v (perf:spe-parse text))
+(check "available" (= (hash-ref v "available" 0) 1))
+(check "samples" (= (hash-ref v "samples" -1) 750))
+(check "event" (string=? (hash-ref v "event" "") "arm_spe_0//"))
+(check "lost" (= (hash-ref v "lost" -1) 2))
+(check "rows" (= (length (hash-ref v "rows" '())) 2))
+(check "avg weight" (= (hash-ref v "avg-weight" -1) 140))
+(check "row weight"
+       (= (hash-ref (car (hash-ref v "rows" '())) "weight" -1) 100))
+(check "line" (string-contains? (perf:spe-line v) "avg-weight=140"))
+(check "missing report is explicit"
+       (= (hash-ref (perf:spe-parse "") "available" 0) 0))
+
+; A report without the weight field (or without -F) still yields the
+; symbol rows and the header total; it does not invent a latency.
+(define basic "# Samples: 10 of event 'arm_spe_0//'\n\
+# Overhead  Symbol\n\
+# ........  ......\n\
+  100.00%  [.] foo\n")
+(define b (perf:spe-parse basic))
+(check "basic header total" (= (hash-ref b "samples" -1) 10))
+(check "basic row" (= (length (hash-ref b "rows" '())) 1))
+(check "basic weight is missing"
+       (= (hash-ref (car (hash-ref b "rows" '())) "weight" -1) -1))
+
+; perf report prints Weight1 as 0.0 when the data has no weight field.
+; That is absent data, not a zero-latency sample.
+(define zero "# Samples: 10 of event 'cpu-clock'\n\
+# Overhead  Samples  Weight1  Symbol\n\
+# ........  .......  .......  ......\n\
+  100.00%       10      0.0  [.] foo\n")
+(define z (perf:spe-parse zero))
+(check "zero weight is absent" (= (hash-ref z "avg-weight" -1) -1))
+(check "zero row weight is absent"
+       (= (hash-ref (car (hash-ref z "rows" '())) "weight" -1) -1))
+
+(check "spe is arm64-only"
+       (string=? (perf:spe-state "x86_64" "") "not-on-this-arch"))
+(check "spe present"
+       (string=? (perf:spe-state "aarch64" "13") "present"))
+(check "spe not found"
+       (string=? (perf:spe-state "aarch64" "") "not-found"))
+
+(display "spe ok")
+(newline)

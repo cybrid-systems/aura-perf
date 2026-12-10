@@ -1,0 +1,218 @@
+; Arm Statistical Profiling Extension (SPE) samples as values.
+;
+; The parser reads the unique-sample table produced by:
+;
+;   perf report --stdio --itrace=i1i -s symbol -F overhead,sample,weight1
+;
+; --itrace=i1i makes perf emit only the "instructions" group. Without it,
+; perf report prints overlapping groups (loads, stores, tlb-access, ...)
+; and summing them would count the same SPE record more than once.
+;
+; Weight1 is perf's average weight per symbol. For arm_spe the weight is
+; the SPE latency recorded with the sample; its unit is implementation-
+; defined, so it is reported as a weight and is never converted into a
+; made-up nanosecond value.
+
+(export perf:spe-parse perf:spe-line perf:spe-lines)
+
+(require "std/string" all:)
+(require "lib/perf/util" all:)
+
+(define (perf:spe-trim s)
+  (if (not (string? s))
+      ""
+      (let ((n (string-length s)))
+        (let lo ((i 0))
+          (if (or (>= i n) (> (perf:char-at s i) 32))
+              (let hi ((j n))
+                (if (or (<= j i) (> (perf:char-at s (- j 1)) 32))
+                    (substring s i j)
+                    (hi (- j 1))))
+              (lo (+ i 1)))))))
+
+(define (perf:spe-prefix? s p)
+  (and (string? s) (string? p)
+       (>= (string-length s) (string-length p))
+       (string=? (substring s 0 (string-length p)) p)))
+
+(define (perf:spe-after line prefix)
+  (if (perf:spe-prefix? line prefix)
+      (perf:spe-trim (substring line (string-length prefix) (string-length line)))
+      ""))
+
+; "750", "1,234" or "1K". The suffix is what perf prints for big totals.
+(define (perf:spe-count s)
+  (let* ((t (perf:spe-trim s))
+         (n (string-length t))
+         (c (if (> n 0) (perf:char-at t (- n 1)) 0))
+         (mult (cond ((or (= c 75) (= c 107)) 1000)
+                     ((or (= c 77) (= c 109)) 1000000)
+                     ((or (= c 71) (= c 103)) 1000000000)
+                     (else 1)))
+         (body (if (> mult 1) (substring t 0 (- n 1)) t))
+         (v (perf:parse-number body)))
+    (if (number? v) (* v mult) #f)))
+
+; The event name between the first pair of single quotes.
+(define (perf:spe-event line)
+  (let ((n (string-length line)))
+    (let loop ((i 0))
+      (if (>= i n)
+          ""
+          (if (= (perf:char-at line i) 39)
+              (let loop2 ((j (+ i 1)))
+                (if (or (>= j n) (= (perf:char-at line j) 39))
+                    (if (>= j n) "" (substring line (+ i 1) j))
+                    (loop2 (+ j 1))))
+              (loop (+ i 1)))))))
+
+(define (perf:spe-comment? line)
+  (perf:spe-prefix? line "#"))
+
+(define (perf:spe-header? line)
+  (or (let ((xs (perf:tokens line)))
+        (and (perf:member? xs "Overhead")
+             (perf:member? xs "Symbol")))
+      (and (string-contains? line "Overhead")
+           (string-contains? line "Symbol")
+           (string-contains? line "|"))))
+
+(define (perf:spe-index xs key)
+  (let loop ((ys xs) (i 0))
+    (if (null? ys)
+        -1
+        (if (and (string? (car ys)) (string=? (car ys) key))
+            i
+            (loop (cdr ys) (+ i 1))))))
+
+(define (perf:spe-tail xs k)
+  (if (or (not (list? xs)) (<= k 0))
+      (if (list? xs) xs '())
+      (perf:spe-tail (cdr xs) (- k 1))))
+
+; One report row: "60.00% 450 100 [.] hot_load". The symbol is the last
+; column and may contain spaces; the weight column may be blank when the
+; data has no weight (older perf, or a report without -F).
+(define (perf:spe-row line header)
+  (if (string-contains? header "|")
+      ; perf report -t '|': one row, one field per separator. The symbol
+      ; is the last field; perf replaces '|' inside symbol names.
+      (let* ((hnames (map perf:spe-trim (string-split header "|")))
+             (cells (string-split line "|"))
+             (si (perf:spe-index hnames "Samples"))
+             (wi (perf:spe-index hnames "Weight1"))
+             (yi (perf:spe-index hnames "Symbol"))
+             (pct (perf:parse-number (perf:spe-trim (perf:nth cells 0))))
+             (samples (if (>= si 0)
+                          (let ((v (perf:parse-number
+                                     (perf:spe-trim (perf:nth cells si)))))
+                            (if (number? v) v -1))
+                          -1))
+             (w (if (>= wi 0)
+                    (perf:parse-number (perf:spe-trim (perf:nth cells wi)))
+                    #f))
+             (symbol (if (>= yi 0) (perf:spe-trim (perf:nth cells yi)) "")))
+        (if (and (number? pct) (>= yi 0) (not (string=? symbol ""))
+                 (not (perf:spe-comment? line)))
+            (hash "symbol" symbol
+                  "samples" samples
+                  "overhead-pct" pct
+                  "weight" (if (and (number? w) (> w 0)) w -1))
+            #f))
+      (let* ((xs (perf:tokens line))
+             (htoks (perf:spe-tail (perf:tokens header)
+                                   (if (perf:spe-comment? header) 1 0)))
+             (pct (if (pair? xs) (perf:parse-number (car xs)) #f))
+             (si (perf:spe-index htoks "Samples"))
+             (wi (perf:spe-index htoks "Weight1"))
+             (yi (perf:spe-index htoks "Symbol"))
+             (samples (if (>= si 0)
+                          (let ((v (perf:parse-number (perf:nth xs si))))
+                            (if (number? v) v -1))
+                          -1))
+             (wtok (if (>= wi 0) (perf:nth xs wi) #f))
+             (w (if (string? wtok) (perf:parse-number wtok) #f))
+             (start (cond ((and (>= wi 0) (number? w)) (+ wi 1))
+                          ((>= wi 0) wi)
+                          ((>= yi 0) yi)
+                          (else 0)))
+             (symbol (perf:spe-trim (perf:join (perf:spe-tail xs start) " "))))
+        (if (and (number? pct) (not (string=? symbol ""))
+                 (not (perf:spe-comment? line)))
+            (hash "symbol" symbol
+                  "samples" samples
+                  "overhead-pct" pct
+                  ; perf prints 0.0 when the data has no weight attribute;
+                  ; a real SPE latency is positive, so 0 is absent, not fast.
+                  "weight" (if (and (number? w) (> w 0)) w -1))
+            #f))))
+
+; Weighted mean latency: each row's weight is an average over its samples.
+(define (perf:spe-avg rows)
+  (let loop ((xs rows) (sw 0) (sn 0))
+    (if (null? xs)
+        (if (> sn 0) (/ sw sn) -1)
+        (let ((w (hash-ref (car xs) "weight" -1))
+              (s (hash-ref (car xs) "samples" -1)))
+          (if (and (number? w) (>= w 0) (number? s) (> s 0))
+              (loop (cdr xs) (+ sw (* w s)) (+ sn s))
+              (loop (cdr xs) sw sn))))))
+
+(define (perf:spe-parse text)
+  (let loop ((ls (if (string? text) (string-split text "\n") '()))
+             (header #f) (samples -1) (lost -1) (event "")
+             (rows '()) (sum 0) (seen 0))
+    (if (null? ls)
+        (let ((rs (reverse rows))
+              (total (if (>= samples 0)
+                         samples
+                         (if (> seen 0) sum -1))))
+          (hash "available" (if (or header (> seen 0)) 1 0)
+                "event" event
+                "samples" total
+                "lost" lost
+                "rows" rs
+                "avg-weight" (perf:spe-avg rs)))
+        (let ((line (perf:spe-trim (car ls))))
+          (cond
+            ((perf:spe-prefix? line "# Total Lost Samples:")
+             (let ((n (perf:parse-number
+                        (perf:spe-after line "# Total Lost Samples:"))))
+               (loop (cdr ls) header samples (if (number? n) n lost)
+                     event rows sum seen)))
+            ((perf:spe-prefix? line "# Samples:")
+             (let* ((rest (perf:spe-after line "# Samples:"))
+                    (first (car (perf:tokens rest)))
+                    (n (perf:spe-count (if (string? first) first ""))))
+               (loop (cdr ls) header (if (number? n) n samples) lost
+                     (perf:spe-event line) rows sum seen)))
+            ((perf:spe-header? line)
+             (loop (cdr ls) line samples lost event rows sum seen))
+            ((and header (not (string=? line "")) (not (perf:spe-comment? line)))
+             (let ((row (perf:spe-row line header)))
+               (if row
+                   (loop (cdr ls) header samples lost event (cons row rows)
+                         (+ sum (max 0 (hash-ref row "samples" -1)))
+                         (+ seen 1))
+                   (loop (cdr ls) header samples lost event rows sum seen))))
+            (else
+             (loop (cdr ls) header samples lost event rows sum seen)))))))
+
+(define (perf:spe-fmt v)
+  (if (and (number? v) (>= v 0)) (number->string v) "-1"))
+
+(define (perf:spe-line v)
+  (string-append "spe event=" (hash-ref v "event" "")
+                 " samples=" (number->string (hash-ref v "samples" -1))
+                 " rows=" (number->string (length (hash-ref v "rows" '())))
+                 " avg-weight=" (perf:spe-fmt (hash-ref v "avg-weight" -1))
+                 " lost=" (number->string (hash-ref v "lost" -1))))
+
+(define (perf:spe-lines v)
+  (cons (perf:spe-line v)
+        (map (lambda (r)
+               (string-append "spesym " (hash-ref r "symbol" "?")
+                              " samples=" (number->string (hash-ref r "samples" -1))
+                              " overhead-pct=" (perf:spe-fmt (hash-ref r "overhead-pct" -1))
+                              " weight=" (perf:spe-fmt (hash-ref r "weight" -1))))
+             (perf:take (hash-ref v "rows" '()) 20))))

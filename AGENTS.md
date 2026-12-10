@@ -35,6 +35,7 @@ No sudo? The degrade chain still samples without call-graphs.
 | an Aura program with a written spec | `aura-perf autotune perf/spec.aura` |
 | the built-in demo | `aura-perf autotune` |
 | whole-machine CPU/mem/IO/sched | `aura-perf use` then `aura-perf doctor --json` for the missing permission commands |
+| load latency on arm64 SPE hardware | `aura-perf spe -- ./prog args` (needs an `arm_spe_0` PMU) |
 | compare two runs | `aura-perf diff out-a/profile.json out-b/profile.json` |
 | compare many runs, split structural from workload-specific | `aura-perf sweep out/*/diagnosis.json` |
 | inspect one profile | `aura-perf query out/profile.json --hot 5` |

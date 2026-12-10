@@ -187,6 +187,8 @@ to reports or `out/`.
 | `aura-perf c2c -- CMD` | record and parse `perf c2c` (permission) |
 | `aura-perf mem --file F` | sampled symbols and overhead from `perf mem` |
 | `aura-perf mem -- CMD` | record and parse `perf mem` (permission) |
+| `aura-perf spe --file F` | Arm SPE load-latency samples from a `perf report` |
+| `aura-perf spe -- CMD` | record and parse an Arm SPE session (arm64 + SPE hardware) |
 | `aura-perf cachestat --file F` | page-cache hits/misses from bcc `cachestat` |
 | `aura-perf cachestat --seconds N` | sample bcc `cachestat` (permission) |
 | `aura-perf runqlat --file F` | run-queue latency histogram from bcc `runqlat` |
@@ -208,6 +210,8 @@ to reports or `out/`.
 | `BPFTRACE_BIN` | bpftrace binary for `offcpu`; auto-detected |
 | `CACHESTAT_BIN` | bcc cachestat binary; auto-detected |
 | `RUNQLAT_BIN` / `BIOLATENCY_BIN` | bcc histogram binaries; auto-detected |
+| `AURA_PERF_SPE_EVENT` | SPE event name; default `arm_spe_0/` from `perf list` |
+| `AURA_PERF_SPE_PERIOD` | SPE `-c` sampling interval (default 1000) |
 | `AURA_PERF_DOCTOR_GROUPS` | groups `doctor --install` may install (default: non-optional) |
 | `AURA_PERF_DIR` | `~/.local/share/aura-perf` for the curl installer |
 | `PREFIX` | `~/.local/bin` |

@@ -5,7 +5,8 @@
 (export perf:split-kv perf:cpu-list-count perf:cpu-indices
         perf:parse-cpuinfo perf:parse-cpu-totals perf:cpu-delta
         perf:parse-ipi perf:parse-disk-sectors perf:parse-net-bytes
-        perf:thp-mode perf:sysinfo perf:sysinfo-lines)
+        perf:thp-mode perf:spe-type perf:spe-state
+        perf:sysinfo perf:sysinfo-lines)
 
 (require "std/string" all:)
 (require "std/process" all:)
@@ -351,6 +352,29 @@
               "supported" sup
               "unsupported" unsup))))
 
+; The SPE PMU registers as arm_spe_0 when the CPU implements the
+; extension and firmware describes its interrupt. The type file is the
+; same probe `perf list` uses; an empty read means no PMU, not a zero.
+(define (perf:spe-type)
+  (let ((t (perf:read-kv "/sys/bus/event_source/devices/arm_spe_0/type")))
+    (if (string=? t "")
+        (perf:read-kv "/sys/devices/arm_spe_0/type")
+        t)))
+
+(define (perf:spe-state arch type-text)
+  (cond ((not (or (string=? arch "aarch64") (string=? arch "arm64")))
+         "not-on-this-arch")
+        ((string=? (perf:trim type-text) "") "not-found")
+        (else "present")))
+
+(define (perf:spe-why state)
+  (cond ((string=? state "present") "")
+        ((string=? state "not-on-this-arch") "SPE is an arm64 PMU")
+        (else "no arm_spe PMU: needs SPE hardware, a firmware description, or a hypervisor that passes it through")))
+
+(define (perf:spe-fix state)
+  (if (string=? state "not-found") "sudo modprobe arm_spe_pmu" ""))
+
 (define (perf:sub-ok bin name)
   (if (or (not (string? bin)) (string=? bin "missing"))
       "missing"
@@ -382,18 +406,22 @@
          (bpf (perf:tool "bpftrace"))
          (numactl (perf:tool "numactl"))
          (dmi (perf:tool "dmidecode"))
+         (spe-type (perf:spe-type))
+         (spe-state (perf:spe-state arch spe-type))
          (skipped (perf:note
                     (perf:note
                       (perf:note
-                        (perf:note '()
-                                   (if (string=? (hash-ref bios "status" "") "skipped")
-                                       "bios:dmi-unreadable" ""))
-                        (if (string=? bin "missing") "perf:no-usable-binary" ""))
-                      (if (string=? (hash-ref events "pmu" "") "software-events-only")
-                          "pmu:hardware-events-not-supported" ""))
-                    (if (string=? c2c "present")
-                        "perf-c2c:present-not-sampled"
-                        "perf-c2c:not-run"))))
+                        (perf:note
+                          (perf:note '()
+                                     (if (string=? (hash-ref bios "status" "") "skipped")
+                                         "bios:dmi-unreadable" ""))
+                          (if (string=? bin "missing") "perf:no-usable-binary" ""))
+                        (if (string=? (hash-ref events "pmu" "") "software-events-only")
+                            "pmu:hardware-events-not-supported" ""))
+                      (if (string=? c2c "present")
+                          "perf-c2c:present-not-sampled"
+                          "perf-c2c:not-run"))
+                    (if (string=? spe-state "not-found") "spe:not-found" ""))))
       (hash "kind" "perf-sysinfo"
             "arch" arch
             "kernel" kernel
@@ -429,11 +457,9 @@
             "lscpu" (perf:tool "lscpu")
             "lsmem" (perf:tool "lsmem")
             "bpftrace" bpf
-            "spe" (if (or (string=? arch "aarch64") (string=? arch "arm64"))
-                      (if (string=? (perf:read-kv "/sys/devices/arm_spe_0/type") "")
-                          "not-found"
-                          "present")
-                      "not-on-this-arch")
+            "spe" spe-state
+            "spe-why" (perf:spe-why spe-state)
+            "spe-fix" (perf:spe-fix spe-state)
             "skipped" skipped)))
 
 (define (perf:sysinfo-lines info)
@@ -471,7 +497,11 @@
                          " numactl=" (if (string=? (hash-ref info "numactl" "missing") "missing") "missing" "present")
                          " dmidecode=" (if (string=? (hash-ref info "dmidecode" "missing") "missing") "missing" "present")
                          " bpftrace=" (if (string=? (hash-ref info "bpftrace" "missing") "missing") "missing" "present")
-                         " spe=" (hash-ref info "spe" "?"))
+                         " spe=" (hash-ref info "spe" "?")
+                         (let ((why (hash-ref info "spe-why" "")))
+                           (if (string=? why "")
+                               ""
+                               (string-append " spe-why=\"" why "\""))))
           (string-append "ipi RES=" (number->string (hash-ref ipi "res" 0))
                          " CAL=" (number->string (hash-ref ipi "cal" 0))
                          " TLB=" (number->string (hash-ref ipi "tlb" 0))

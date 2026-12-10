@@ -114,6 +114,11 @@ def main():
           r.stdout + r.stderr)
     check("live mode exits 0", r.returncode == 0, f"rc={r.returncode}")
 
+    r = run(dict(base, PERF_BIN=str(good)), ["--pid", "123", "--seconds", "1"])
+    check("pid mode records a window", "spetrace tool=perf" in r.stdout
+          and "event=arm_spe_0//" in r.stdout, r.stdout + r.stderr)
+    check("pid mode exits 0", r.returncode == 0, f"rc={r.returncode}")
+
     denied = fake(tmp, fixture, record_ok=False)
     r = run(dict(base, PERF_BIN=str(denied)), ["--", "true"])
     check("permission is an ask", "spe blocked reason=permission" in r.stdout,

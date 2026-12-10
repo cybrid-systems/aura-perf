@@ -129,3 +129,30 @@
 
 (display (hash-ref ast "class"))
 (newline)
+
+; SPE second opinion: the stack profile has no rule, but the hottest
+; user frame is a long-latency load row (500 vs 59 average, 10% of the
+; SPE samples). That is memory-latency-bound; a class the profile DID
+; match stays untouched.
+(define latency-rows
+  (list (row "walk_rows" "prog" 90 "file" "walk.c" "line" 10)
+        (row "other_fn" "prog" 10 "file" "walk.c" "line" 20)))
+(define latency-spe
+  (hash "available" 1 "event" "arm_spe_0//" "samples" 1000 "avg-weight" 59
+        "rows" (list (hash "symbol" "[.] walk_rows" "samples" 100
+                           "overhead-pct" 10 "weight" 500)
+                     (hash "symbol" "[.] other_fn" "samples" 900
+                           "overhead-pct" 90 "weight" 10))))
+(define latency (perf:classify latency-rows '() latency-spe))
+(define latency-known (perf:classify latency-rows
+                                     '()
+                                     (hash "available" 1 "samples" 1000
+                                           "avg-weight" 59 "rows" '())))
+(define known-with-spe (perf:classify s1-rows (list "strcmp") latency-spe))
+
+(display (list (hash-ref latency "class")
+               (hash-ref latency "confidence")
+               (hash-ref latency-known "class")
+               (hash-ref known-with-spe "class")
+               (perf:class-name? "memory-latency-bound")))
+(newline)

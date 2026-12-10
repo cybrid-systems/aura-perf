@@ -43,7 +43,10 @@ No sudo? The degrade chain still samples without call-graphs.
 | run the scenario regression set | `aura-perf eval` |
 
 `diagnose` = sample → symbolize → classify → hypotheses with edit
-sites and verify commands. It does not edit your code. `fix` runs the
+sites and verify commands. On arm64 with an `arm_spe` PMU, an
+`unknown` class gets one SPE load-latency pass; read `evidence.spe`
+(it can make the class `memory-latency-bound`). It does not edit your
+code. `fix` runs the
 closed loop (trials in isolated worldlines, gate, KEEP/ROLLBACK) and
 writes `out/spec.generated.aura` you can edit and re-run.
 

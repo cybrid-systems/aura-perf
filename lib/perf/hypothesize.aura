@@ -56,6 +56,12 @@
           "constraint" "every request still gets the same reply, byte for byte"
           "metric" "futex_wake share drops below 5%; wall time at the same request rate drops"
           "risk" "serving without the handoff serializes the work; the request rate may not hold")
+    "memory-latency-bound"
+    (hash "id" "cut-load-latency"
+          "change" "the hot loads are long-latency in SPE: restructure that walk for locality (stream/block it, prefetch the next line, SoA) before changing the algorithm"
+          "constraint" "stdout identical to baseline"
+          "metric" "SPE avg weight for the hot symbol drops >= 20%; wall time drops"
+          "risk" "prefetch and layout changes must not alter observable order or data")
     "cache-miss-bound"
     (hash "id" "locality-restructure"
           "change" "restructure the hot data for locality (SoA, blocking, prefetch the walk)"

@@ -188,6 +188,7 @@ to reports or `out/`.
 | `aura-perf mem --file F` | sampled symbols and overhead from `perf mem` |
 | `aura-perf mem -- CMD` | record and parse `perf mem` (permission) |
 | `aura-perf spe --file F` | Arm SPE load-latency samples from a `perf report` |
+| `aura-perf spe --pid PID` | live SPE load latency for a running process (arm64 + SPE) |
 | `aura-perf spe -- CMD` | record and parse an Arm SPE session (arm64 + SPE hardware) |
 | `aura-perf cachestat --file F` | page-cache hits/misses from bcc `cachestat` |
 | `aura-perf cachestat --seconds N` | sample bcc `cachestat` (permission) |

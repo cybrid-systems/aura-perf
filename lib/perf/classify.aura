@@ -289,27 +289,127 @@
                                                                     "aura::" "eval_flat" "eval_ctx")))
                            "%")))))
 
+; -- SPE load-latency second opinion ---------------------------------
+;
+; The profile rules above read sampled call stacks. When none of them
+; matches, an arm64 SPE report can still say why: it weights each
+; sampled operation by its latency. The rule is deliberately narrow:
+; it fires only when the hottest user frame is also a long-latency SPE
+; row (>= 1.25x the report's average weight) and that row owns at
+; least 5% of the SPE samples. A known class is never overridden.
+
+(define (perf:class-trim s)
+  (if (not (string? s))
+      ""
+      (let ((n (string-length s)))
+        (let lo ((i 0))
+          (if (or (>= i n) (> (perf:char-at s i) 32))
+              (let hi ((j n))
+                (if (or (<= j i) (> (perf:char-at s (- j 1)) 32))
+                    (substring s i j)
+                    (hi (- j 1))))
+              (lo (+ i 1)))))))
+
+; "[.] walk_rows" and "[k] walk_rows" are the same site as "walk_rows".
+(define (perf:spe-sym s)
+  (let* ((t (perf:class-trim (if (string? s) s "")))
+         (n (string-length t)))
+    (if (and (>= n 4)
+             (= (perf:char-at t 0) 91)   ; '['
+             (= (perf:char-at t 2) 93))  ; ']'
+        (perf:class-trim (substring t 3 n))
+        t)))
+
+(define (perf:spe-rows spe)
+  (if (and (hash? spe) (list? (hash-ref spe "rows" '())))
+      (hash-ref spe "rows" '())
+      '()))
+
+(define (perf:spe-find rows sym)
+  (let ((want (perf:spe-sym sym)))
+    (let loop ((xs rows))
+      (cond ((null? xs) #f)
+            ((string=? (perf:spe-sym (hash-ref (car xs) "symbol" "")) want)
+             (car xs))
+            (else (loop (cdr xs)))))))
+
+(define (perf:spe-share-pct samples total)
+  (if (and (number? samples) (number? total) (> total 0))
+      (quotient (* samples 100) total)
+      -1))
+
+(define (perf:spe-memory-evidence rows spe)
+  (let* ((hot (perf:hottest-user rows))
+         (srows (perf:spe-rows spe))
+         (avg (if (hash? spe) (hash-ref spe "avg-weight" -1) -1))
+         (total (if (hash? spe) (hash-ref spe "samples" 0) 0)))
+    (if (and (hash? hot)
+             (>= (perf:row-pct hot) 10)
+             (number? avg) (> avg 0)
+             (number? total) (> total 0))
+        (let ((r (perf:spe-find srows (perf:row-sym hot))))
+          (if (hash? r)
+              (let ((w (hash-ref r "weight" -1))
+                    (s (hash-ref r "samples" -1)))
+                (if (and (number? w) (> w 0)
+                         (>= (* w 4) (* avg 5))
+                         (number? s) (>= s 0)
+                         (>= (* s 100) (* total 5)))
+                    (let ((share (perf:spe-share-pct s total)))
+                      (hash "symbol" (perf:row-sym hot)
+                            "weight" w
+                            "avg-weight" avg
+                            "samples" s
+                            "sample-share-pct" share
+                            "confidence" (if (and (>= w (* avg 2))
+                                                  (>= share 10))
+                                             "high" "medium")))
+                    #f))
+              #f))
+        #f)))
+
 (define (perf:class-name? name)
   (let loop ((xs (perf:class-rules)))
     (if (null? xs)
-        (string=? name "unknown")
+        (or (string=? name "unknown")
+            (string=? name "memory-latency-bound"))
         (if (string=? (hash-ref (car xs) "name" "") name)
             #t
             (loop (cdr xs))))))
 
 ; -> (hash "class" … "class_evidence" … "confidence" … "hot" row-or-#f
 ;             "kernel-share" … "user-share" …)
-(define (perf:classify rows plt)
-  (let ((rs (if (list? rows) rows '()))
-        (pl (if (list? plt) plt '())))
+;
+; The optional third argument is the parsed SPE report. It is only a
+; second opinion for `unknown`: a matched profile rule keeps its class.
+(define (perf:classify rows plt . rest)
+  (let* ((rs (if (list? rows) rows '()))
+         (pl (if (list? plt) plt '()))
+         (spe (if (pair? rest) (car rest) #f)))
     (let loop ((xs (perf:class-rules)))
       (if (null? xs)
-          (hash "class" "unknown"
-                "class_evidence" "no rule matched; collect more evidence (call-graph, counters, scale probe)"
-                "confidence" "low"
-                "hot" (perf:hottest-user rs)
-                "kernel-share" (perf:kernel-share rs)
-                "user-share" (perf:user-share rs))
+          (let ((mem (perf:spe-memory-evidence rs spe)))
+            (if mem
+                (hash "class" "memory-latency-bound"
+                      "class_evidence"
+                      (string-append "SPE hot=" (hash-ref mem "symbol" "?")
+                                     " weight=" (number->string (hash-ref mem "weight" 0))
+                                     " avg-weight=" (number->string (hash-ref mem "avg-weight" 0))
+                                     " samples=" (number->string (hash-ref mem "samples" 0))
+                                     "/" (number->string (if (hash? spe) (hash-ref spe "samples" 0) 0))
+                                     " (" (number->string (hash-ref mem "sample-share-pct" -1))
+                                     "% of SPE samples)")
+                      "confidence" (hash-ref mem "confidence" "medium")
+                      "hot" (perf:hottest-user rs)
+                      "kernel-share" (perf:kernel-share rs)
+                      "user-share" (perf:user-share rs)
+                      "spe" mem)
+                (hash "class" "unknown"
+                      "class_evidence" "no rule matched; collect more evidence (call-graph, counters, scale probe)"
+                      "confidence" "low"
+                      "hot" (perf:hottest-user rs)
+                      "kernel-share" (perf:kernel-share rs)
+                      "user-share" (perf:user-share rs))))
           (let ((rule (car xs)))
             (if ((hash-ref rule "test") rs pl)
                 (hash "class" (hash-ref rule "name" "unknown")

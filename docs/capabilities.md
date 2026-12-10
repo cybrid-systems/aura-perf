@@ -551,12 +551,22 @@ spesym [.] cold_store samples=300 overhead-pct=40 weight=200
   arm_spe_pmu"`，退出 3；记录到一半权限失败：`spe blocked
   reason=permission ...`，退出 4。SPE 是硬件能力，装包不会产生 PMU；
   VM 还需要 hypervisor 透传。
-- **不是每轮都开。** round 走 profile/CCT；SPE 是 agent 针对 load latency
-  的诊断入口。`doctor` 的 `source spe` 说 PMU 在不在、是否 wired；
+- **不是每轮都开。** round 走 profile/CCT；SPE 只在 `diagnose` 的规则
+  全部不匹配时跑一次。`doctor` 的 `source spe` 说 PMU 在不在、是否 wired；
   `sysinfo` 的 `spe` / `spe-why` / `spe-fix` 给出同一事实。
 
 `AURA_PERF_SPE_EVENT` 可以覆盖事件名（默认从 `perf list` 取
 `arm_spe_0/`），`AURA_PERF_SPE_PERIOD` 是 `-c` 采样间隔（默认 1000）。
+
+**`diagnose` 的第二意见。** profile 的规则全部不匹配（`class=unknown`）、
+目标是 native、且机器有 SPE 时，`diagnose` 再跑一次 `spe`，把符号级的
+weight 交给 `perf:classify` 的第三个参数。规则很窄：热点用户帧必须同时是
+长延迟 SPE 行（weight ≥ 全体平均的 1.25 倍）并占至少 5% 的 SPE 样本；
+命中后 class 是 `memory-latency-bound`，edit site 仍是 profile 的热点帧，
+`evidence.spe` 带 weight、平均值、样本占比和 artifacts。已经匹配的类不会被
+SPE 覆盖；没有 PMU 时只是 `evidence.spe.available=false, reason=no-spe`，
+分类保持 `unknown`。`spe` 也支持 `--pid PID [--seconds N]`，所以
+`diagnose --pid` 走同一条路。
 
 ### 13. 模型提议者只提议
 
@@ -611,7 +621,7 @@ Trial 在子进程的 `evo:trial` 里做，live 指纹不变；过门才在父�
 
 `aura-perf diagnose`（#47）把「为什么慢」变成一条命令：采样 → 符号化（#48）→ 分类（#49）→ 假设（#50）→ 一个 JSON。输出里 `bottleneck` 是根因（符号、文件、行、占比、类别、证据），`hypotheses[]` 每条带 `edit_site`（`file:line` 或函数）、`change`、`constraint`（可执行的行为约束）、`metric`（目标指标）、`verify`（可直接复制的验证命令）、`risk`。没有证据就不给行号：`unknowns[]` 会写 `no-debuginfo`、`libc-unresolved`、`python-frames-only`，并说明下一步该采什么。
 
-分类表在 `lib/perf/classify.aura`，专家可以加规则：`linear-scan`、`repeated-rescan`、`alloc-heavy`、`lock-contention`、`syscall/io-bound`、`cache-miss-bound`、`gc/runtime`、`unknown`。每条规则带证据与置信度；不匹配就是 `unknown`，不猜。
+分类表在 `lib/perf/classify.aura`，专家可以加规则：`linear-scan`、`repeated-rescan`、`alloc-heavy`、`lock-contention`、`syscall/io-bound`、`cache-miss-bound`、`memory-latency-bound`（SPE 第二意见）、`gc/runtime`、`unknown`。每条规则带证据与置信度；不匹配就是 `unknown`，不猜。
 
 `aura-perf fix --target FILE.aura --cmd 'aura FILE.aura'`（#52、#54）不需要手写 spec，也不需要 worker：运行时把目标源码变成可测的 seed（`display` 的值成为 oracle，目标自己的 define 仍然可 rebind），生成 `out/spec.generated.aura`（普通 spec，专家可以改完重跑 `aura-perf autotune out/spec.generated.aura`），然后跑完整的 KEEP/ROLLBACK 闭环。规则提议者给每个 define 一条 memoize 候选（门判对错），模型提议者（`LLM_*`）可以再加。
 

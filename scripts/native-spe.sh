@@ -2,6 +2,7 @@
 # Arm SPE load latency by symbol as values.
 #
 #   aura-perf spe --file spe.txt
+#   aura-perf spe --pid PID [--seconds N]
 #   aura-perf spe -- COMMAND [ARGS...]
 #
 # SPE is an arm64 hardware unit. The PMU must be registered by the
@@ -12,9 +13,13 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 AURA=${AURA_BIN:-aura}
 file=""
+pid=""
+seconds=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --file) file=${2:-}; shift 2 ;;
+    --pid) pid=${2:-}; shift 2 ;;
+    --seconds|-s) seconds=${2:-}; shift 2 ;;
     --) shift; break ;;
     *) break ;;
   esac
@@ -30,9 +35,20 @@ if [ -n "$file" ]; then
   parse "$file" file
   exit $?
 fi
-if [ $# -eq 0 ]; then
-  echo "spe: usage: aura-perf spe --file FILE | aura-perf spe -- COMMAND [ARGS...]" >&2
+if [ -z "$pid" ] && [ $# -eq 0 ]; then
+  echo "spe: usage: aura-perf spe --file FILE | aura-perf spe --pid PID [--seconds N] | aura-perf spe -- COMMAND [ARGS...]" >&2
   exit 2
+fi
+if [ -n "$pid" ] && [ $# -gt 0 ]; then
+  echo "spe: use --pid PID or -- COMMAND, not both" >&2
+  exit 2
+fi
+if [ -n "$pid" ]; then
+  seconds=${seconds:-8}
+  case "$seconds" in
+    ''|*[!0-9]*) echo "spe: --seconds must be a positive integer" >&2; exit 2 ;;
+  esac
+  [ "$seconds" -gt 0 ] || { echo "spe: --seconds must be positive" >&2; exit 2; }
 fi
 
 perf=${PERF_BIN:-}
@@ -56,14 +72,19 @@ spe_name=${spe_name:-arm_spe_0}
 event=${AURA_PERF_SPE_EVENT:-$spe_name/}
 period=${AURA_PERF_SPE_PERIOD:-1000}
 
-mkdir -p out
-data=out/spe.data
-txt=out/spe.txt
-log=out/spe.log
+outdir=${AURA_PERF_OUT:-out}
+mkdir -p "$outdir"
+data=$outdir/spe.data
+txt=$outdir/spe.txt
+log=$outdir/spe.log
 rm -f "$data" "$txt"
 
 set +e
-"$perf" record -e "$event" -c "$period" -o "$data" -- "$@" >"$log" 2>&1
+if [ -n "$pid" ]; then
+  "$perf" record -e "$event" -c "$period" -p "$pid" -o "$data" -- sleep "$seconds" >"$log" 2>&1
+else
+  "$perf" record -e "$event" -c "$period" -o "$data" -- "$@" >"$log" 2>&1
+fi
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
@@ -88,11 +109,11 @@ fi
 # once per group. weight1: perf's average SPE latency per symbol.
 set +e
 "$perf" report --stdio --itrace=i1i -s symbol \
-  -F overhead,sample,weight1 -t '|' -i "$data" >"$txt" 2>out/spe-report.err
+  -F overhead,sample,weight1 -t '|' -i "$data" >"$txt" 2>"$outdir/spe-report.err"
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
-  echo "spe report failed rc=$rc log=out/spe-report.err" >&2
+  echo "spe report failed rc=$rc log=$outdir/spe-report.err" >&2
   exit 1
 fi
 parse "$txt" perf

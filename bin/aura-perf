@@ -66,6 +66,7 @@ aura-perf - an optimization runtime for agents
              aura-perf mem -- COMMAND [ARGS...]  (perf + permission)
   spe        Arm SPE load latency by symbol (arm64 hardware)
              aura-perf spe --file spe.txt
+             aura-perf spe --pid PID [--seconds N]  (perf + permission)
              aura-perf spe -- COMMAND [ARGS...]  (perf + permission)
   cachestat  bcc page-cache hits/misses and hit ratio
              aura-perf cachestat --file cachestat.txt
@@ -532,6 +533,7 @@ case "$cmd" in
     target_type_rc=0
     symbolize_rc=0
     diagnose_rc=0
+    diagnose_spe_rc=0
     sweep_rc=0
     campaign_summary_rc=0
     joint_rc=0
@@ -652,6 +654,9 @@ case "$cmd" in
       # ranked instead of a single guess.
       python3 tests/diagnose_test.py
       diagnose_rc=$?
+      # SPE is the second opinion when the profile rules say unknown.
+      python3 tests/diagnose_spe_test.py
+      diagnose_spe_rc=$?
       # Several diagnoses: the structural costs against the ones that
       # belong to a single workload.
       python3 tests/sweep_test.py
@@ -777,6 +782,9 @@ case "$cmd" in
     fi
     if [ "$diagnose_rc" -ne 0 ]; then
       exit "$diagnose_rc"
+    fi
+    if [ "$diagnose_spe_rc" -ne 0 ]; then
+      exit "$diagnose_spe_rc"
     fi
     if [ "$sweep_rc" -ne 0 ]; then
       exit "$sweep_rc"

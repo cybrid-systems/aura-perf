@@ -22,10 +22,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from aura_perf_json import envelope
 
 
-def run(cmd, timeout=120, cwd=None):
+def run(cmd, timeout=120, cwd=None, env=None):
     try:
         p = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True,
-                           text=True, timeout=timeout, cwd=cwd)
+                           text=True, timeout=timeout, cwd=cwd, env=env)
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return 124, "", "timeout"
@@ -43,9 +43,10 @@ def aura_eval(expr, timeout=60):
     return p.returncode, p.stdout
 
 
-def classify_and_hypothesize(rows, plt, cmd, baseline):
+def classify_and_hypothesize(rows, plt, cmd, baseline, spe=None):
     """Run the Aura rule libraries; fall back to unknown on any failure."""
-    payload = json.dumps({"rows": rows, "plt": plt, "cmd": cmd, "baseline": baseline})
+    payload = json.dumps({"rows": rows, "plt": plt, "cmd": cmd,
+                          "baseline": baseline, "spe": spe})
     expr = f"""(begin
   (require "lib/perf/classify" all:)
   (require "lib/perf/hypothesize" all:)
@@ -53,7 +54,7 @@ def classify_and_hypothesize(rows, plt, cmd, baseline):
   (define in (json-parse {json.dumps(payload)}))
   (define rows (hash-ref in "rows" '()))
   (define plt (hash-ref in "plt" '()))
-  (define cls (perf:classify rows plt))
+  (define cls (perf:classify rows plt (hash-ref in "spe" #f)))
   (define hyps (perf:hypothesize rows cls (hash-ref in "cmd" "") (hash-ref in "baseline" #f)))
   (display (json-encode (hash "class" cls "hypotheses" hyps))))
 """
@@ -69,6 +70,93 @@ def classify_and_hypothesize(rows, plt, cmd, baseline):
             except Exception:
                 continue
     return None
+
+
+def parse_spe_output(text):
+    """Turn `aura-perf spe` text lines into the hash classify reads."""
+    doc = {"available": False, "event": "", "samples": -1,
+           "avg-weight": -1, "lost": -1, "rows": []}
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("spe "):
+            fields = {}
+            for tok in line.split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    fields[k] = v
+            doc["event"] = fields.get("event", "")
+            for key in ("samples", "lost"):
+                try:
+                    doc[key] = int(fields[key])
+                except (KeyError, ValueError):
+                    pass
+            try:
+                doc["avg-weight"] = float(fields["avg-weight"])
+            except (KeyError, ValueError):
+                pass
+        elif line.startswith("spesym "):
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            symbol = " ".join(parts[1:-3])
+            fields = {}
+            for tok in parts[-3:]:
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    fields[k] = v
+            row = {"symbol": symbol}
+            for key, cast in (("samples", int), ("overhead-pct", float),
+                              ("weight", float)):
+                try:
+                    row[key] = cast(fields[key])
+                except (KeyError, ValueError):
+                    row[key] = -1
+            doc["rows"].append(row)
+    doc["available"] = doc["samples"] > 0 and bool(doc["rows"])
+    return doc
+
+
+def spe_reason(text, stderr):
+    for line in (text + "\n" + stderr).splitlines():
+        if line.startswith("spe ") and "reason=" in line:
+            for tok in line.split():
+                if tok.startswith("reason="):
+                    return tok.split("=", 1)[1]
+    return ""
+
+
+def collect_spe(cmd, pid, seconds, outp, budget, t0):
+    """Run the SPE evidence pass. Absence is data, never a diagnosis failure."""
+    remaining = int(budget - (time.time() - t0))
+    if remaining <= 1:
+        return {"available": False, "reason": "budget",
+                "event": "", "samples": -1, "avg-weight": -1,
+                "lost": -1, "rows": [], "artifacts": {}}
+    args = [str(ROOT / "bin" / "aura-perf"), "spe"]
+    if pid:
+        args += ["--pid", str(pid), "--seconds", str(min(seconds, remaining))]
+    else:
+        args += ["--"] + cmd
+    env = dict(os.environ)
+    env["AURA_PERF_OUT"] = str(Path(outp).resolve())
+    rc, out, err = run(args, timeout=remaining, env=env)
+    doc = parse_spe_output(out)
+    doc["exit_code"] = rc
+    if doc["available"]:
+        doc["reason"] = ""
+    else:
+        doc["reason"] = (spe_reason(out, err)
+                         or ("timeout" if rc == 124 else
+                             "permission" if rc == 4 else
+                             "no-spe" if rc == 3 else "spe-failed"))
+    artifacts = {}
+    for key, name in (("spe_report", "spe.txt"), ("spe_data", "spe.data"),
+                      ("spe_log", "spe.log")):
+        path = Path(outp) / name
+        if path.is_file():
+            artifacts[key] = str(path)
+    doc["artifacts"] = artifacts
+    return doc
 
 
 def main():
@@ -185,6 +273,21 @@ def main():
 
     # 3+4. classify + hypotheses in the Aura rule libraries
     ch = classify_and_hypothesize(rows, plt, cmdstr, baseline)
+
+    # When the stack profile cannot name a class, ask the hardware for
+    # load latency. This is a second opinion for `unknown`, not a new
+    # default cost on every diagnosis; a matched rule keeps its class.
+    spe = None
+    if (ch is not None
+            and (ch.get("class") or {}).get("class") == "unknown"
+            and target.get("type") == "native"
+            and (cmd or pid)):
+        spe = collect_spe(cmd, pid, seconds, outp, budget, t0)
+        if spe.get("available"):
+            ch_spe = classify_and_hypothesize(rows, plt, cmdstr, baseline, spe)
+            if ch_spe is not None and (ch_spe.get("class") or {}).get("class") != "unknown":
+                ch = ch_spe
+
     unknowns = list(profile.get("unknowns", []))
     if ch is None:
         unknowns.append("rules-unavailable")
@@ -232,13 +335,19 @@ def main():
         if "python-frames-only" not in unknowns:
             unknowns.append("python-frames-only")
 
+    evidence = {"top": rows[:12],
+                "degraded": profile.get("environment", {}).get("degraded", True)}
+    artifacts = {"profile": str(outp / "profile.json"),
+                 "symbols": str(outp / "symbols.json"),
+                 "diagnosis": str(outp / "diagnosis.json")}
+    if spe is not None:
+        evidence["spe"] = spe
+        artifacts.update(spe.get("artifacts", {}))
     doc = envelope("diagnosis", ok=True, exit_reason="ok",
-                   artifacts={"profile": str(outp / "profile.json"),
-                              "symbols": str(outp / "symbols.json"),
-                              "diagnosis": str(outp / "diagnosis.json")},
+                   artifacts=artifacts,
                    environment=profile.get("environment", {}),
                    bottleneck=bottleneck,
-                   evidence={"top": rows[:12], "degraded": profile.get("environment", {}).get("degraded", True)},
+                   evidence=evidence,
                    hypotheses=hyps,
                    confidence=cls.get("confidence", "low"),
                    unknowns=unknowns,

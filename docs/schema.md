@@ -90,6 +90,19 @@ request, not a hot function), and `fiber-handoff` when `futex_wake`
 dominates (the runtime is handing a fiber to another worker; the cost
 is the handoff, not a hot frame and not a lock the program holds).
 
+**SPE second opinion.** When the profile rules match nothing
+(`class=unknown`), the target is native, and an `arm_spe` PMU exists,
+diagnose records one SPE pass and passes its per-symbol weight to the
+classifier. The class becomes `memory-latency-bound` only when the hot
+user frame is also a long-latency SPE row (>= 1.25x the report's
+average weight and >= 5% of the SPE samples). A class matched by the
+profile rules is never overridden. `evidence.spe` is present when the
+pass was attempted: `available`, `reason` (e.g. `no-spe`, `no-perf`,
+`permission`, `budget`), `event`, `samples`, `avg-weight`, `lost`,
+`rows[]` `{symbol, samples, overhead-pct, weight}`, and the achieved
+`exit_code`. Its artifacts (`spe_report`, `spe_data`, `spe_log`) join
+the diagnosis `artifacts`.
+
 ## diff / query (`kind=cct-diff` / `cct-query`)
 
 diff: `nodes[]` `{id, before, after, delta, removed, added}`,

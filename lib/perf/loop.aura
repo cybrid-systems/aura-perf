@@ -1237,9 +1237,11 @@
                   (cons (car xs) acc))))))
 
 (define (perf:choose-winner spec results best plan child hottest out buf baseline pct)
-  (if best
-      best
-      (if (perf:any-infra? results)
+  (if (= (hash-ref buf "unmeasurable" 0) 1)
+      #f
+      (if best
+          best
+          (if (perf:any-infra? results)
           (begin
             (perf:say buf "strategy ROLLBACK reason=trial-infrastructure")
             (perf:bump buf "rollback")
@@ -1259,7 +1261,7 @@
                             (begin
                               (perf:say buf "round 2 aborted: trial infrastructure")
                               #f)
-                            (perf:best-passing spec results2 baseline pct (perf:raw-of spec))))))))))))
+                            (perf:best-passing spec results2 baseline pct (perf:raw-of spec)))))))))))))
 
 (define (perf:say-each buf lines)
   (let loop ((xs lines))
@@ -1395,7 +1397,12 @@
                              (json-encode (hash "schema_version" 1
                                                 "kind" "autotune-summary"
                                                 "ok" (if met #t #f)
-                                                "exit_reason" (if met "ok" "intend-unmet")
+                                                "exit_reason" (cond
+                                                                ((= (hash-ref buf "unmeasurable" 0) 1)
+                                                                 "target-unmeasurable")
+                                                                (met "ok")
+                                                                (else "intend-unmet"))
+                                                "unmeasurable" (hash-ref buf "unmeasurable" 0)
                                                 "aura" (hash "commit" (let ((c (getenv "AURA_PERF_AURA_COMMIT")))
                                                                         (if (and (string? c) (> (string-length c) 0)) c #f))
                                                              "pinned" (let ((c (getenv "AURA_PERF_AURA_COMMIT"))
@@ -1823,9 +1830,11 @@
                                      "1" "0")))))
 
 (define (perf:after-keep spec buf winner baseline out)
-  (let ((q (perf:cct-worldline-query (hash-ref spec "profile-cct" #f)
-                                     (if (hash? winner) (hash-ref winner "cct" #f) #f)
-                                     (hash-ref spec "prefix" '()))))
+  (if (= (hash-ref buf "unmeasurable" 0) 1)
+      #f
+      (let ((q (perf:cct-worldline-query (hash-ref spec "profile-cct" #f)
+                                         (if (hash? winner) (hash-ref winner "cct" #f) #f)
+                                         (hash-ref spec "prefix" '()))))
     (perf:say buf (string-append "continue " (if (perf:should-continue? q) "1" "0")))
     (if (and (hash? winner)
              (= (hash-ref winner "prefix-removed" 0) 1)
@@ -1858,7 +1867,7 @@
                        (cands (perf:round-candidates spec plan buf)))
                   (perf:say buf (string-append "continue candidates " (perf:ids cands)))
                   (hash-set! buf "budget" (+ (hash-ref buf "budget" 0) (length cands)))
-                  (perf:trial-round spec cands out buf baseline))))))))
+                  (perf:trial-round spec cands out buf baseline)))))))))
 
 ; ── headroom probes ──────────────────────────────────────────────
 ; How much can a site win at most? Replace it with a cheap stub, run the
@@ -2086,10 +2095,14 @@
                (plan (perf:opening-plan spec buf profile seal))
                (refs (perf:measure-references spec buf out))
                (baseline (hash-ref refs "gate-ms" -1))
-               (pct (hash-ref spec "min-speedup-pct" 20)))
+               (pct (hash-ref spec "min-speedup-pct" 20))
+               (unmeasurable (and (hash-ref spec "require-measurable" #f)
+                                  (or (not (number? (hash-ref refs "raw-ms" -1)))
+                                      (<= (hash-ref refs "raw-ms" -1) 0)))))
           (hash-set! buf "before-ms" (hash-ref refs "raw-ms" -1))
           (hash-set! buf "before-samples" (hash-ref refs "raw-samples" '()))
           (hash-set! buf "profile" profile)
+          (if unmeasurable (hash-set! buf "unmeasurable" 1) #f)
           (perf:say buf (string-append "aura-perf " (hash-ref spec "label" "sum-scan")))
           (perf:say buf (string-append "memory-loaded "
                                          (number->string (length (hash-ref buf "memory" '())))
@@ -2132,18 +2145,29 @@
                                        " held-out=trial-child comparable=0"))
           (perf:say-machine buf)
           (hash-set! buf "llm"
-                     (perf:parallel-propose-headroom spec buf plan profile child hottest refs out baseline))
+                     (if unmeasurable
+                         (perf:no-llm "target-unmeasurable")
+                         (perf:parallel-propose-headroom spec buf plan profile child hottest refs out baseline)))
           (perf:say-each buf (perf:llm-lines (hash-ref buf "llm" (perf:no-llm "not-run"))))
           (let ((bin (hash-ref (hash-ref profile "tools" (hash)) "perf" "missing")))
-            (if (and (string? bin) (not (string=? bin "missing")))
+            (if (and (not unmeasurable) (string? bin) (not (string=? bin "missing")))
                 (let ((live (perf:measure-live bin (lambda () (perf:run-kernel spec 4000)))))
                   (perf:say buf (string-append "perf-live-before-task-clock-ms "
                                                (number->string (hash-ref live "task-clock" -1)))))
                 #f))
-          (let* ((cands (perf:round-candidates spec plan buf))
-                 (llm-cands (perf:llm-round-candidates spec (hash-ref buf "llm" (perf:no-llm "not-run")) buf))
+          (let* ((cands (if unmeasurable '() (perf:round-candidates spec plan buf)))
+                 (llm-cands (if unmeasurable '() (perf:llm-round-candidates spec (hash-ref buf "llm" (perf:no-llm "not-run")) buf)))
                  (all (append cands llm-cands))
-                 (results (begin
+                 (results (if unmeasurable
+                              (begin
+                                (perf:say buf (string-append
+                                               "target-unmeasurable baseline-heldout-ms "
+                                               (number->string (hash-ref refs "raw-ms" -1))
+                                               " samples=" (perf:sample-text (hash-ref refs "raw-samples" '()))
+                                               " hint=give the kernel a non-empty workload or write a spec by hand"))
+                                (perf:note buf "reject" "target" "unmeasurable")
+                                '())
+                              (begin
                             (perf:say buf (string-append "round 1 candidates " (perf:ids all)))
                             (hash-set! buf "budget"
                                        (+ (hash-ref buf "budget" 0) (length cands)))
@@ -2159,7 +2183,7 @@
                                 (hash-set! spec "catalog"
                                            (append (perf:catalog spec) llm-cands))
                                 #f)
-                            (perf:trial-round spec all out buf baseline)))
+                            (perf:trial-round spec all out buf baseline))))
                  (best (perf:best-passing spec results baseline pct (perf:raw-of spec))))
             (let ((winner (perf:choose-winner spec (perf:rule-results results) best
                                               plan child hottest out buf baseline pct)))

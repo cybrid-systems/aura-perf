@@ -624,7 +624,7 @@ Trial 在子进程的 `evo:trial` 里做，live 指纹不变；过门才在父�
 
 分类表在 `lib/perf/classify.aura`，专家可以加规则：`linear-scan`、`repeated-rescan`、`alloc-heavy`、`lock-contention`、`syscall/io-bound`、`cache-miss-bound`、`memory-latency-bound`（SPE 第二意见）、`gc/runtime`、`unknown`。每条规则带证据与置信度；不匹配就是 `unknown`，不猜。
 
-`aura-perf fix --target FILE.aura --cmd 'aura FILE.aura'`（#52、#54）不需要手写 spec，也不需要 worker：运行时把目标源码变成可测的 seed（`display` 的值成为 oracle，目标自己的 define 仍然可 rebind），生成 `out/spec.generated.aura`（普通 spec，专家可以改完重跑 `aura-perf autotune out/spec.generated.aura`），然后跑完整的 KEEP/ROLLBACK 闭环。规则提议者给每个 define 一条 memoize 候选（门判对错），模型提议者（`LLM_*`）可以再加。
+`aura-perf fix --target FILE.aura --cmd 'aura FILE.aura'`（#52、#54）不需要手写 spec，也不需要 worker：运行时把目标源码变成可测的 seed（`display` 的值成为 oracle，目标自己的 define 仍然可 rebind），kernel 取真正产生输出的那个 display/print form，参数名避开目标源码里的全局绑定；生成的 `out/spec.generated.aura` 带非空默认输入（`perf:range n`），并开启 baseline 可测性检查：baseline 采样是 0 ms 时直接报 `target-unmeasurable`（`fix` 退出 3 并提示写 spec），不再跑完候选再报 `intend-met=0`。普通 spec 可以改完重跑 `aura-perf autotune out/spec.generated.aura`，然后跑完整的 KEEP/ROLLBACK 闭环。规则提议者给每个 define 一条 memoize 候选（门判对错），模型提议者（`LLM_*`）可以再加。
 
 `aura-perf verify --patch p.diff --build '…' --cmd ./slow`（#55）给非 Aura 目标一条闭环：补丁在**副本**里应用、编译、运行，输出一致且更快才是 KEEP；原目录一个字节都不动。
 

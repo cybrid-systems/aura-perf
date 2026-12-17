@@ -17,7 +17,12 @@ if sp.is_file():
     except Exception:
         summary = {}
 met = summary.get("intend-met", 0) == 1
-reason = "ok" if rc == 0 else ("intend-unmet" if rc == 4 else "runtime-error")
+if rc == 0:
+    reason = "ok"
+elif rc == 4 and summary.get("exit_reason") == "target-unmeasurable":
+    reason = "target-unmeasurable"
+else:
+    reason = "intend-unmet" if rc == 4 else "runtime-error"
 doc = envelope(
     "autotune-summary",
     ok=rc == 0,

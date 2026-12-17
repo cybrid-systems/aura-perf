@@ -163,10 +163,27 @@ def main():
     run([aura, "--preset", "dev", "--grant", "exec", str(spec)], timeout=900, env=env)
 
     report = outp / "report.txt"
-    verdict = ""
-    if report.is_file():
-        lines = report.read_text().splitlines()
-        verdict = lines[0] if lines else ""
+    report_text = report.read_text() if report.is_file() else ""
+    verdict = report_text.splitlines()[0] if report_text else ""
+    if "target-unmeasurable" in report_text:
+        message = ("fix: the target cannot be measured: baseline samples are 0 ms; "
+                   "give the kernel a non-empty workload or write a spec by hand "
+                   f"(see {spec})")
+        doc = envelope("fix-summary", ok=False, exit_reason="target-unmeasurable",
+                       artifacts={"spec": str(spec), "seed": str(seed),
+                                  "baseline": str(outp / "target-baseline.json"),
+                                  "report": str(report)},
+                       verdict=verdict, intend_met=0, target=str(src),
+                       command=cmd, kernel=tr["kernel"],
+                       defines=[d["name"] for d in tr["defines"]][:20],
+                       budget=budget, seconds=round(time.time() - t0, 2),
+                       fix=message)
+        if as_json:
+            print(json.dumps(doc, indent=2, ensure_ascii=False))
+        else:
+            print(message, file=sys.stderr)
+            print(f"spec: {spec}")
+        return 3
     met = "intend-met=1" in verdict
     doc = envelope("fix-summary", ok=met,
                    exit_reason="ok" if met else "intend-unmet",
@@ -214,6 +231,7 @@ def generated_spec(spec, src, seed, outp, tr, oracle_lit, goal, budget):
 ; must reproduce it: the target's own output is the checksum.
 (require "lib/perf/loop" all:)
 (require "lib/perf/util" all:)
+(require "lib/perf/score" all:)
 
 (define result
   (perf:autotune
@@ -226,13 +244,14 @@ def generated_spec(spec, src, seed, outp, tr, oracle_lit, goal, budget):
          "heldout-n" 8 "repeats" 3 "profile-repeats" 1
          "screen-n" 4 "screen-slack-ms" 5
          "count-defines" #t
+         "require-measurable" #t
          "min-speedup-pct" {goal}
          "intend" (hash "min-faster-pct" {goal} "checksum" #t "budget" {budget}
                         "protected" '())
          "genes" (list (hash "id" "gene-rule" "ratio" 2 "actionable-ms" 1
                              "per-round" 2
                              "order" (list {order})))
-         "inputs" (lambda (n) (list))
+         "inputs" (lambda (n) (perf:range n))
          "oracle" (lambda (xs) {oracle_lit})
          "call" (lambda (xs) ({tr["kernel"]} xs))
          "regions-fn" (lambda ()

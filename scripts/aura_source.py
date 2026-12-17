@@ -281,6 +281,25 @@ def _display_forms(src):
     return out
 
 
+SETTER = "perf-perf-value-set!"
+
+
+def _fresh_param(src, base="perf-perf-input"):
+    """A kernel parameter name not used anywhere in the target source.
+
+    The kernel embeds the target's top-level call, which may reference a
+    top-level define (xs, n, ...). A fixed parameter name shadows it and
+    silently feeds the kernel an empty placeholder instead of the target's
+    data.
+    """
+    name = base
+    i = 0
+    while name in src:
+        i += 1
+        name = f"{base}-{i}"
+    return name
+
+
 def transform(src):
     """The seed source for the runtime.
 
@@ -296,16 +315,20 @@ def transform(src):
     # Replace each (display X) with (perf-perf-value-set! X).
     body = src
     for text, expr in displays:
-        body = body.replace(text, f"(perf-perf-value-set! {expr})")
+        body = body.replace(text, f"({SETTER} {expr})")
     # The seed keeps the requires and the defines; the top-level call
-    # becomes the kernel's body.
+    # that produces the observable value becomes the kernel's body. It is
+    # the display/print form we just rewrote, not whatever call happens
+    # to be last in the file (e.g. (newline)).
     forms = [t for kind, t in top_forms(body)
              if kind == "define" or t.lstrip().startswith("(require")]
     call_forms = [t for kind, t in top_forms(body) if kind == "call"]
-    call_text = call_forms[-1] if call_forms else ""
+    producing = [t for t in call_forms if SETTER in t]
+    call_text = producing[-1] if producing else (call_forms[-1] if call_forms else "")
     if not call_text:
         return None
-    kernel_form = (f"(define ({KERNEL} xs)\n"
+    param = _fresh_param(body)
+    kernel_form = (f"(define ({KERNEL} {param})\n"
                    f"  (begin {call_text}\n"
                    f"         {CAPTURE}))")
     seed = PRELUDE + "\n".join(forms) + "\n" + kernel_form + "\n"

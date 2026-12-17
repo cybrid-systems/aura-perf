@@ -9,6 +9,7 @@ an install that refuses to prompt for sudo on a tty-less run.
 """
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -176,9 +177,15 @@ def main():
     check("a usable perf is the full tier", "doctor tier=full" in r.stdout, r.stdout + r.stderr)
     check("pmu is present and wired", "source pmu state=ok" in r.stdout and "wired=yes" in r.stdout, r.stdout)
     check("nothing asks to install perf", "install group=pmu" not in r.stdout, r.stdout)
-    check("SPE without the PMU is named, not assumed",
-          "source spe state=missing" in r.stdout
-          and "no arm_spe PMU" in r.stdout, r.stdout)
+    machine = platform.machine()
+    if machine in ("aarch64", "arm64"):
+        check("SPE without the PMU is named, not assumed",
+              "source spe state=missing" in r.stdout
+              and "no arm_spe PMU" in r.stdout, r.stdout)
+    else:
+        check("SPE without the PMU is named, not assumed",
+              "source spe state=not-on-this-arch" in r.stdout
+              and "SPE is an arm64 PMU" in r.stdout, r.stdout)
     r = run(dict(env_full, AURA_PERF_DOCTOR_SPE="1"))
     check("a registered SPE PMU is wired",
           "source spe state=ok" in r.stdout

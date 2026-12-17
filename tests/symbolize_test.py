@@ -231,8 +231,18 @@ exit 0
 """ % (tmp / "libc.txt"))
     perf_libc.chmod(0o755)
     out3 = tmp / "symbols-libc.json"
+    # Pin the no-symbols case: the host libc may export a symbol whose
+    # range happens to contain 0x143b00, which is the next case's subject.
+    empty_nm = tmp / "fake-nm-empty"
+    empty_nm.write_text("#!/bin/sh\nexit 0\n")
+    empty_nm.chmod(0o755)
+    empty_libc = tmp / "empty-libc.so.6"
+    empty_libc.write_text("")
+    env3 = dict(os.environ)
+    env3.update({"AURA_PERF_NM": str(empty_nm), "AURA_PERF_LIBC": str(empty_libc)})
     r = subprocess.run([sys.executable, str(SYMBOLIZE), str(perf_libc), "data",
-                        str(out3)], capture_output=True, text=True, timeout=60)
+                        str(out3)], capture_output=True, text=True, timeout=60,
+                       env=env3)
     libcdoc = json.loads(out3.read_text()) if out3.is_file() else {}
     libcrow = [row for row in libcdoc.get("rows", [])
                if "libc" in (row.get("dso") or "")]

@@ -3,3 +3,4 @@
 (gc/runtime medium)
 (fiber-handoff lock-contention)
 gc/runtime
+(memory-latency-bound high unknown linear-scan #t)

@@ -66,6 +66,11 @@ def main():
     # --- 1. linger window: witness attaches while the round serves -------
     env["AURA_PERF_BUS_LINGER_S"] = "30"
     out = open(Path(rt) / "round.out", "w")
+    round_out = Path(rt) / "round.out"
+    report = ROOT / "out" / "report.txt"
+    log = ROOT / "out" / "aura.log"
+    report.unlink(missing_ok=True)
+    log.unlink(missing_ok=True)
     # sleep holds the round's stdin open; killing it is the EOF signal.
     sleeper = subprocess.Popen(["sleep", "300"], stdout=subprocess.PIPE)
     roundp = subprocess.Popen(["./run.sh", "autotune"], cwd=ROOT, stdin=sleeper.stdout,
@@ -74,7 +79,10 @@ def main():
     try:
         ready = False
         for _ in range(600):  # up to 60s for the round to reach the window
-            if sock.exists() and "verdict intend-met=" in (Path(rt) / "round.out").read_text():
+            report_text = report.read_text() if report.is_file() else ""
+            log_text = log.read_text() if log.is_file() else ""
+            if (sock.exists() and "verdict intend-met=" in report_text
+                    and "bus host serving ws=" in log_text):
                 ready = True
                 break
             if roundp.poll() is not None:
@@ -82,7 +90,10 @@ def main():
             time.sleep(0.1)
         if not ready:
             print("FAIL linger: round never reached the serve window")
-            print((Path(rt) / "round.out").read_text()[-800:])
+            tail = round_out.read_text()[-400:]
+            if log.is_file():
+                tail += log.read_text()[-400:]
+            print(tail)
             fail = 1
         else:
             w = subprocess.run([str(aura), "--quiet", str(witness)], capture_output=True,
@@ -115,16 +126,17 @@ def main():
             try:
                 rc = roundp.wait(timeout=15)
                 text = (Path(rt) / "round.out").read_text()
+                log_text = log.read_text() if log.is_file() else ""
                 # The autotune verdict is not part of this test: the round
-                # may exit 1 when the example misses its intend. What matters
-                # is that stdin EOF closed the host cleanly.
-                if rc in (0, 1) and "bus host closed" in text and not sock.exists():
+                # may exit nonzero when the example misses its intend. What
+                # matters is that stdin EOF closed the host cleanly.
+                if (rc in (0, 1, 4) and "bus host closed" in log_text
+                        and not sock.exists()):
                     print("ok linger: stdin EOF ended the window, unhosted, exit 0")
                 else:
                     print(f"FAIL linger: unclean window end rc={rc} socket={sock.exists()}")
-                    print(text[-400:])
+                    print((text + log_text)[-400:])
                     fail = 1
-                report = (ROOT / "out" / "report.txt")
                 report_text = report.read_text() if report.is_file() else ""
                 if "bus-task open id=" in report_text and "bus-task close id=" in report_text:
                     print("ok linger: the round was a claimed bus task")
@@ -155,11 +167,13 @@ def main():
     env["AURA_PERF_BUS_LINGER_S"] = "0"
     r = subprocess.run(["./run.sh", "autotune"], cwd=ROOT, capture_output=True, text=True,
                        env=env, stdin=subprocess.DEVNULL, timeout=120)
-    if "verdict intend-met=" in r.stdout and "linger 0s" in r.stdout and not sock.exists():
+    log_text = log.read_text() if log.is_file() else ""
+    if ("verdict intend-met=" in r.stdout and "linger 0s" in log_text
+            and not sock.exists()):
         print("ok linger-0: round exited after the report, no serve window")
     else:
         print("FAIL linger-0: expected immediate exit with the report written")
-        print(r.stdout[-400:], r.stderr[:300])
+        print(r.stdout[-400:], r.stderr[:300], log_text[-300:])
         fail = 1
 
     import shutil

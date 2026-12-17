@@ -300,16 +300,94 @@ exit 0
     with open(big, "wb") as fh:
         fh.truncate(17 * 1024 * 1024)
     out6 = tmp / "symbols-large.json"
+    env_large = dict(os.environ)
+    env_large["AURA_PERF_CALLGRAPH_TIMEOUT"] = "0.4"
     t0 = time.time()
     r = subprocess.run([sys.executable, str(SYMBOLIZE), str(slow_perf), str(big),
-                        str(out6)], capture_output=True, text=True, timeout=15)
+                        str(out6)], capture_output=True, text=True, timeout=15,
+                       env=env_large)
     elapsed = time.time() - t0
     largedoc = json.loads(out6.read_text()) if out6.is_file() else {}
-    check("large perf.data skips heavy expansion",
+    check("large perf.data bounds caller expansion instead of skipping it",
           r.returncode == 0 and elapsed < 5
           and "srcline-skipped" in (largedoc.get("unknowns") or [])
-          and "callers-skipped" in (largedoc.get("unknowns") or []),
+          and "callers-timeout" in (largedoc.get("unknowns") or [])
+          and (largedoc.get("skip_reasons") or {}).get("srcline") == "large-data",
           "elapsed=%.2s %s" % (elapsed, json.dumps(largedoc.get("unknowns"))))
+
+    # 8. #68/#69: partial callers on timeout, thread/command attribution, and
+    # bounded libc range resolution.
+    partial_graph = """    74.47%  [.] work
+            |
+            --- main
+                add (inlined)
+                find
+"""
+    perf_big = tmp / "perf-big"
+    perf_big.write_text("""#!/bin/sh
+case "$1" in
+  report)
+    case "$*" in
+      *comm,pid,dso,symbol*)
+        cat <<'EOF2'
+# Overhead  Command      Pid:Command        Shared Object  Symbol
+    60.00%  aura-fiber   100:aura-fiber     libc.so.6      [.] 0x1004
+    40.00%  aura         101:aura           prog           [.] work
+EOF2
+        exit 0 ;;
+      *graph*)
+        cat <<'EOF3'
+__GRAPH__
+EOF3
+        sleep 30
+        exit 0 ;;
+      *symoff*) exit 1 ;;
+      *) cat <<'EOF4'
+# Overhead  Shared Object  Symbol
+    60.00%  libc.so.6      [.] 0x1004
+    40.00%  prog           [.] work
+EOF4
+        exit 0 ;;
+    esac ;;
+esac
+exit 0
+""".replace("__GRAPH__", partial_graph.rstrip()))
+    perf_big.chmod(0o755)
+    fake_nm = tmp / "fake-nm-thread"
+    fake_nm.write_text("""#!/bin/sh
+case " $* " in
+  *" -D "*) printf '0000000000001000 0000000000000100 T fake_pthread_lock\\n' ;;
+  *) printf '0000000000001000 T work\\n' ;;
+esac
+exit 0
+""")
+    fake_nm.chmod(0o755)
+    fake_libc = tmp / "fake-libc.so.6"
+    fake_libc.write_text("")
+    out7 = tmp / "symbols-thread.json"
+    env7 = dict(os.environ)
+    env7.update({"AURA_PERF_NM": str(fake_nm), "AURA_PERF_LIBC": str(fake_libc),
+                 "AURA_PERF_CALLGRAPH_TIMEOUT": "0.5"})
+    r = subprocess.run([sys.executable, str(SYMBOLIZE), str(perf_big), str(big),
+                        str(out7), "--callers-budget", "5"],
+                       capture_output=True, text=True, timeout=15, env=env7)
+    tdoc = json.loads(out7.read_text()) if out7.is_file() else {}
+    trows = {row.get("symbol"): row for row in tdoc.get("rows", [])}
+    check("timeout keeps partial callers and records callers-partial",
+          r.returncode == 0 and "callers-partial" in (tdoc.get("unknowns") or [])
+          and (trows.get("find") or {}).get("callers"),
+          json.dumps(tdoc.get("unknowns")) + " " + json.dumps(trows.get("find")))
+    check("profile rows carry command/thread attribution",
+          (tdoc.get("by_command") or [])
+          and any(x.get("command") == "aura-fiber" for x in tdoc.get("by_thread", []))
+          and "commands" in (trows.get("fake_pthread_lock") or {}),
+          json.dumps(tdoc.get("by_command")) + " " + json.dumps(tdoc.get("by_thread"))[:400])
+    check("libc exported symbol range resolves offset",
+          (trows.get("fake_pthread_lock") or {}).get("libc_resolution") == "symbol-range"
+          and "libc-unresolved" not in (tdoc.get("unknowns") or []),
+          json.dumps(trows.get("fake_pthread_lock")) + " " + json.dumps(tdoc.get("unknowns")))
+    check("caller budget is recorded",
+          tdoc.get("caller_budget") == 5, json.dumps(tdoc.get("caller_budget")))
 
     shutil_rmtree(tmp)
     return fail

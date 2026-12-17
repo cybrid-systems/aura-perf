@@ -30,17 +30,27 @@ Every `--json` stdout is **one** JSON object. Human text is the default
 
 `pid`, `seconds`, `command`, `workload_exit` (int|null), `quick`, `rate`,
 `top[]` (`overhead_pct`, `dso`, `symbol`, `symbol_short`, `addr`, `offset`,
-`file`, `line`, `inlined_into[]`, `callers[]`, `source`), `unknowns[]`
+`file`, `line`, `inlined_into[]`, `callers[]`, `source`, optional
+`command`/`pid`/`commands[]` thread attribution; libc rows add `libc_offset`,
+`libc_candidate`, `libc_candidate_delta`, `libc_resolution`), `unknowns[]`
 (`no-debuginfo`, `libc-unresolved`, `srcline-timeout`, `srcline-skipped`,
-`srcline-unavailable`, `callers-timeout`, `callers-skipped`,
-`callers-unavailable`, `profile-timeout`, …), `plt_calls[]`.
+`srcline-unavailable`, `callers-timeout`, `callers-partial`, `callers-skipped`,
+`callers-unavailable`, `threads-timeout`, `threads-unavailable`,
+`profile-timeout`, …), `skip_reasons{}`, `caller_budget`, `by_thread[]`,
+`by_command[]`, `libc_unresolved[]`, `next_commands[]`, `plt_calls[]`.
 
 The target executable's symbols are symbolized through its symbol table and
 `addr2line`/`llvm-symbolizer` rather than depending on perf's `srcline` sort
 (aura-perf#66). Stripped libc rows keep their `dso` and `offset`/`addr` and
-are named `libc:unresolved`. The minimal `profile.json` is written before
-the bounded srcline/call-graph passes; `--quick` and `--no-callgraph` skip
-them, and large recordings skip them automatically (aura-perf#65).
+are named `libc:unresolved`; when the system libc/exported ranges are
+available, `libc_candidate`/`libc_resolution` records exact-range or nearest
+export guidance. The minimal `profile.json` is written before the bounded
+srcline/call-graph passes; `--quick` and `--no-callgraph` skip them; large
+recordings still attempt a bounded partial caller pass for the top
+`--callers-budget N` symbols instead of discarding call chains (aura-perf#68).
+`environment.record_mode` / `environment.callgraph_recorded` and
+`skip_reasons`/`next_commands` state what was recorded or safely skipped;
+`by_thread`/`by_command` preserve perf's `comm,pid` attribution (aura-perf#69).
 
 The degrade chain (aura-perf#42): call-graph `dwarf → fp → g → none`,
 event `cycles → cpu-clock`. `environment.profile_mode` is the level

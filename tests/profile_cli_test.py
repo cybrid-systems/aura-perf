@@ -197,6 +197,11 @@ def main():
           "srcline-skipped" in (doc.get("unknowns") or [])
           and "callers-skipped" in (doc.get("unknowns") or []),
           json.dumps(doc.get("unknowns")))
+    check("--quick records record mode and skip reasons",
+          doc.get("environment", {}).get("callgraph_recorded") is False
+          and (doc.get("skip_reasons") or {}).get("callers") == "quick"
+          and doc.get("next_commands"),
+          json.dumps(doc.get("environment")) + " " + json.dumps(doc.get("skip_reasons")))
 
     # #65: --no-callgraph skips only caller expansion.
     out = tmp / "out-nocg"

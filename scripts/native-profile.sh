@@ -31,6 +31,7 @@ json=0
 quick=0
 no_callgraph=0
 rate=999
+callers_budget=10
 
 usage() {
   cat <<'EOF'
@@ -53,6 +54,7 @@ Options:
   --quick              fast mode: sample and symbol without the heavy
                        srcline / call-graph expansions
   --no-callgraph       record without a call-graph and skip caller expansion
+  --callers-budget N   max top symbols to expand callers for on large data (default 10)
   --rate RATE          perf sampling frequency in Hz (default 999)
   -h, --help           show this help
 
@@ -78,6 +80,7 @@ while [ $# -gt 0 ]; do
     --text) json=0; shift ;;
     --quick) quick=1; shift ;;
     --no-callgraph) no_callgraph=1; shift ;;
+  --callers-budget) [ $# -ge 2 ] || usage_error "--callers-budget needs a value"; callers_budget=$2; shift 2 ;;
     --) shift; break ;;
     -h|--help) usage; exit 0 ;;
     -*) usage_error "unknown flag $1" ;;
@@ -107,6 +110,8 @@ case "$seconds" in ''|*[!0-9]*) die 2 usage "--seconds must be a positive intege
 [ "$seconds" -gt 0 ] || die 2 usage "--seconds must be positive"
 case "$rate" in ''|*[!0-9]*) usage_error "--rate must be a positive integer" ;; esac
 [ "$rate" -gt 0 ] || usage_error "--rate must be positive"
+case "$callers_budget" in ''|*[!0-9]*) usage_error "--callers-budget must be a positive integer" ;; esac
+[ "$callers_budget" -gt 0 ] || usage_error "--callers-budget must be positive"
 
 # ── probe: the strongest sampling mode this machine allows ─────────
 probe=$(sh "$here/perf-probe.sh" "${PERF_BIN:-}" 2>/dev/null || true)
@@ -255,9 +260,9 @@ run_symbolize() {
   dest=$1
   shift
   if [ -n "$exe" ]; then
-    python3 "$here/symbolize.py" "$perf" "$data" "$dest" --exe "$exe" "$@"
+    python3 "$here/symbolize.py" "$perf" "$data" "$dest" --exe "$exe" --callers-budget "$callers_budget" "$@"
   else
-    python3 "$here/symbolize.py" "$perf" "$data" "$dest" "$@"
+    python3 "$here/symbolize.py" "$perf" "$data" "$dest" --callers-budget "$callers_budget" "$@"
   fi
 }
 
@@ -265,11 +270,11 @@ run_symbolize() {
 write_profile() {
 python3 - "$out/profile.json" "$report" "$data" "${pid:-}" "$seconds" "$command_line" \
     "$workload_exit" "$out/probe.json" "$symjson" "$here" "$wall_ms" \
-    "$event" "$degraded" "$reason" "$mode" "$quick" "$rate" <<'PY'
+    "$event" "$degraded" "$reason" "$mode" "$quick" "$rate" "$no_callgraph" <<'PY'
 import json, re, sys
 from pathlib import Path
 dest, report, data, pid, seconds, cmd, wexit, probef, symf, here, wall = sys.argv[1:12]
-event, degraded, reason, mode, quick, rate = sys.argv[12:18]
+event, degraded, reason, mode, quick, rate, no_callgraph = sys.argv[12:19]
 sys.path.insert(0, here)
 from aura_perf_json import envelope
 probe = json.loads(Path(probef).read_text())
@@ -287,6 +292,22 @@ if not top:  # symbolizer gave nothing: keep the plain symbol table
             if len(top) >= 20:
                 break
 ok = wexit == ""
+skip_reasons = sym.get("skip_reasons") or {}
+record_mode = mode or probe.get("mode")
+callgraph_recorded = (quick == "0" and no_callgraph == "0"
+                      and record_mode not in (None, "", "none"))
+next_commands = []
+if quick == "1":
+    next_commands.append("rerun without --quick to expand bounded callers/srcline")
+if no_callgraph == "1":
+    next_commands.append("rerun without --no-callgraph to expand callers")
+if skip_reasons.get("callers"):
+    low = max(10, int(rate) // 5)
+    next_commands.append(
+        f"aura-perf profile --pid {pid or '<pid>'} --seconds {seconds} --rate {low} "
+        f"--callers-budget {sym.get('caller_budget', 10)} --out {Path(dest).parent}-lowrate")
+if "no-debuginfo" in (sym.get("unknowns") or []):
+    next_commands.append("build the target with debug info (-g / RelWithDebInfo) and rerun profile")
 doc = envelope("native-profile", ok=ok,
                exit_reason="ok" if ok else "workload-exit",
                artifacts={"profile": dest, "report": report, "data": data,
@@ -299,10 +320,18 @@ doc = envelope("native-profile", ok=ok,
                             "event": event or probe.get("event"),
                             "requested_event": probe.get("requested_event"),
                             "callgraph": mode if mode else probe.get("callgraph"),
+                            "record_mode": record_mode,
+                            "callgraph_recorded": callgraph_recorded,
                             "degraded": degraded == "true",
                             "degrade_reason": reason or None,
                             "paranoid": probe.get("paranoid")},
                top=top[:60], unknowns=sym.get("unknowns", []),
+               skip_reasons=skip_reasons,
+               caller_budget=sym.get("caller_budget"),
+               by_thread=sym.get("by_thread", []),
+               by_command=sym.get("by_command", []),
+               libc_unresolved=sym.get("libc_unresolved", []),
+               next_commands=next_commands,
                plt_calls=sym.get("plt_calls", []))
 Path(dest).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
 PY

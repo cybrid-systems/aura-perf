@@ -123,10 +123,10 @@ aura-perf - an optimization runtime for agents
   profile    native perf profile of ANY process; needs no Aura and no LLM
              aura-perf profile --pid PID [--seconds N] [-s N] [--out DIR]
                                  [--json] [--text] [--quick] [--no-callgraph]
-                                 [--rate N] [-h|--help]
+                                 [--callers-budget N] [--rate N] [-h|--help]
              aura-perf profile --seconds N [--out DIR] [--json] [--text]
-                                 [--quick] [--no-callgraph] [--rate N]
-                                 [-h|--help] -- COMMAND [ARGS...]
+                                 [--quick] [--no-callgraph] [--callers-budget N]
+                                 [--rate N] [-h|--help] -- COMMAND [ARGS...]
   help       this text
   install    install the pinned Aura nightly if needed, then link this
              command into ~/.local/bin (or $PREFIX/bin)

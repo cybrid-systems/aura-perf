@@ -28,10 +28,19 @@ Every `--json` stdout is **one** JSON object. Human text is the default
 
 ## profile (`kind=native-profile`)
 
-`pid`, `seconds`, `command`, `workload_exit` (int|null), `top[]`
-(`overhead_pct`, `dso`, `symbol`, `symbol_short`, `addr`, `file`, `line`,
-`inlined_into[]`, `source`), `unknowns[]` (`no-debuginfo`,
-`libc-unresolved`, …), `plt_calls[]`.
+`pid`, `seconds`, `command`, `workload_exit` (int|null), `quick`, `rate`,
+`top[]` (`overhead_pct`, `dso`, `symbol`, `symbol_short`, `addr`, `offset`,
+`file`, `line`, `inlined_into[]`, `callers[]`, `source`), `unknowns[]`
+(`no-debuginfo`, `libc-unresolved`, `srcline-timeout`, `srcline-skipped`,
+`srcline-unavailable`, `callers-timeout`, `callers-skipped`,
+`callers-unavailable`, `profile-timeout`, …), `plt_calls[]`.
+
+The target executable's symbols are symbolized through its symbol table and
+`addr2line`/`llvm-symbolizer` rather than depending on perf's `srcline` sort
+(aura-perf#66). Stripped libc rows keep their `dso` and `offset`/`addr` and
+are named `libc:unresolved`. The minimal `profile.json` is written before
+the bounded srcline/call-graph passes; `--quick` and `--no-callgraph` skip
+them, and large recordings skip them automatically (aura-perf#65).
 
 The degrade chain (aura-perf#42): call-graph `dwarf → fp → g → none`,
 event `cycles → cpu-clock`. `environment.profile_mode` is the level
@@ -50,7 +59,9 @@ one, `requested_event` is the request, `degraded=true` and
 
 `tier` (`full`/`degraded`), `profile_mode` (what `profile` will do),
 `probe` (the shared record probe), `tools[]`, `perms`, `sources[]`,
-`sudo`, `installs[]`. `--install` output is the **post-install** state.
+`sudo`, `installs[]`, `symbolization` (`{srcline, addr2line,
+llvm_symbolizer, nm, unresolved_dsos}`). `--install` output is the
+**post-install** state.
 
 ## autotune (`kind=autotune-summary` / `autotune-evidence`)
 

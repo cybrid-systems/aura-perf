@@ -14,9 +14,11 @@ machine's perf. What is pinned here:
     by guesswork.
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -147,6 +149,167 @@ def main():
     # 3. the PLT call the target makes is visible
     check("the PLT call is visible", "strcmp" in (doc.get("plt_calls") or []),
           json.dumps(doc.get("plt_calls")))
+
+    # 4. #66: executable rows get file:line from nm + addr2line even when
+    # perf's srcline sort is unavailable.
+    (tmp / "app.txt").write_text(
+        "# Overhead  Shared Object  Symbol\n"
+        "    80.00%  app              [.] work\n"
+        "    20.00%  app              [.] main\n")
+    (tmp / "app-symoff.txt").write_text(
+        "# Overhead  Shared Object  Symbol  Symbol Offset\n"
+        "    80.00%  app              [.] work  [.] work+0x4\n"
+        "    20.00%  app              [.] main  [.] main\n")
+    perf_exe = tmp / "perf-app"
+    perf_exe.write_text("""#!/bin/sh
+case "$1" in
+  report)
+    case "$*" in
+      *symoff*) cat %s ;;
+      *srcline*|*graph*) exit 1 ;;
+      *) cat %s ;;
+    esac
+    exit 0 ;;
+esac
+exit 0
+""" % (tmp / "app-symoff.txt", tmp / "app.txt"))
+    perf_exe.chmod(0o755)
+    fake_nm = tmp / "fake-nm"
+    fake_nm.write_text("""#!/bin/sh
+printf '0000000000001000 T work\\n'
+printf '0000000000001100 T main\\n'
+exit 0
+""")
+    fake_nm.chmod(0o755)
+    fake_a2l = tmp / "fake-addr2line"
+    fake_a2l.write_text("""#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    0x*) printf '%s\\n' "$a"; printf 'work\\n/app.c:42\\n' ;;
+  esac
+done
+exit 0
+""")
+    fake_a2l.chmod(0o755)
+    out2 = tmp / "symbols-app.json"
+    env = dict(os.environ)
+    env["AURA_PERF_NM"] = str(fake_nm)
+    env["AURA_PERF_ADDR2LINE"] = str(fake_a2l)
+    r = subprocess.run([sys.executable, str(SYMBOLIZE), str(perf_exe), "data",
+                        str(out2), "--exe", "/tmp/app"],
+                       capture_output=True, text=True, timeout=60, env=env)
+    appdoc = json.loads(out2.read_text()) if out2.is_file() else {}
+    approws = {row["symbol"]: row for row in appdoc.get("rows", [])}
+    work = approws.get("work") or {}
+    check("executable row gets file:line via addr2line/nm", r.returncode == 0
+          and work.get("file") == "/app.c" and work.get("line") == 42,
+          json.dumps(work) + r.stderr[:300])
+    check("executable row keeps the sampled address",
+          work.get("addr") == "0x1004", json.dumps(work))
+    check("unavailable srcline is recorded, not hidden",
+          "srcline-unavailable" in (appdoc.get("unknowns") or [])
+          and "no-debuginfo" not in (appdoc.get("unknowns") or []),
+          json.dumps(appdoc.get("unknowns")))
+
+    # 5. #66: stripped libc bare addresses keep DSO+offset and are named
+    # unresolved; empty callers are recorded as unknown.
+    (tmp / "libc.txt").write_text(
+        "# Overhead  Shared Object  Symbol\n"
+        "    60.00%  libc.so.6      [.] 0x143b00\n"
+        "    40.00%  prog           [.] scan\n")
+    perf_libc = tmp / "perf-libc"
+    perf_libc.write_text("""#!/bin/sh
+case "$1" in
+  report)
+    case "$*" in
+      *srcline*|*graph*) exit 1 ;;
+      *) cat %s ;;
+    esac
+    exit 0 ;;
+esac
+exit 0
+""" % (tmp / "libc.txt"))
+    perf_libc.chmod(0o755)
+    out3 = tmp / "symbols-libc.json"
+    r = subprocess.run([sys.executable, str(SYMBOLIZE), str(perf_libc), "data",
+                        str(out3)], capture_output=True, text=True, timeout=60)
+    libcdoc = json.loads(out3.read_text()) if out3.is_file() else {}
+    libcrow = [row for row in libcdoc.get("rows", [])
+               if "libc" in (row.get("dso") or "")]
+    check("libc bare address becomes libc:unresolved",
+          r.returncode == 0 and libcrow
+          and libcrow[0].get("symbol") == "libc:unresolved",
+          json.dumps(libcrow))
+    check("libc row keeps dso and offset/addr",
+          libcrow and libcrow[0].get("dso") == "libc.so.6"
+          and libcrow[0].get("offset") == "0x143b00"
+          and libcrow[0].get("addr") == "0x143b00",
+          json.dumps(libcrow))
+    check("libc-unresolved and callers-unavailable are unknowns",
+          "libc-unresolved" in (libcdoc.get("unknowns") or [])
+          and "callers-unavailable" in (libcdoc.get("unknowns") or []),
+          json.dumps(libcdoc.get("unknowns")))
+
+    # 6. #65: slow srcline/callgraph are bounded, not two 60s hangs.
+    slow_perf = tmp / "perf-slow"
+    slow_perf.write_text("""#!/bin/sh
+case "$1" in
+  report)
+    case "$*" in
+      *srcline*|*graph*) sleep 30 ;;
+      *symoff*) cat %s ;;
+      *) cat %s ;;
+    esac
+    exit 0 ;;
+esac
+exit 0
+""" % (tmp / "app-symoff.txt", tmp / "app.txt"))
+    slow_perf.chmod(0o755)
+    out4 = tmp / "symbols-slow.json"
+    env = dict(os.environ)
+    env["AURA_PERF_SRCLINE_TIMEOUT"] = "0.4"
+    env["AURA_PERF_CALLGRAPH_TIMEOUT"] = "0.4"
+    t0 = time.time()
+    r = subprocess.run([sys.executable, str(SYMBOLIZE), str(slow_perf), "data",
+                        str(out4)], capture_output=True, text=True, timeout=15, env=env)
+    elapsed = time.time() - t0
+    slowdoc = json.loads(out4.read_text()) if out4.is_file() else {}
+    check("slow srcline/callgraph time out quickly", r.returncode == 0
+          and elapsed < 5, "elapsed=%.2s rc=%s" % (elapsed, r.returncode))
+    check("timeouts are recorded in unknowns",
+          "srcline-timeout" in (slowdoc.get("unknowns") or [])
+          and "callers-timeout" in (slowdoc.get("unknowns") or []),
+          json.dumps(slowdoc.get("unknowns")))
+    check("rows survive the heavy timeouts", slowdoc.get("rows"),
+          json.dumps(slowdoc)[:400])
+
+    # 7. #65: --quick and large data skip the heavy passes entirely.
+    t0 = time.time()
+    out5 = tmp / "symbols-quick.json"
+    r = subprocess.run([sys.executable, str(SYMBOLIZE), str(slow_perf), "data",
+                        str(out5), "--quick"], capture_output=True, text=True,
+                       timeout=15)
+    elapsed = time.time() - t0
+    quickdoc = json.loads(out5.read_text()) if out5.is_file() else {}
+    check("--quick skips srcline and callgraph",
+          r.returncode == 0 and elapsed < 5
+          and "srcline-skipped" in (quickdoc.get("unknowns") or [])
+          and "callers-skipped" in (quickdoc.get("unknowns") or []),
+          "elapsed=%.2s %s" % (elapsed, json.dumps(quickdoc.get("unknowns"))))
+    big = tmp / "big.data"
+    with open(big, "wb") as fh:
+        fh.truncate(17 * 1024 * 1024)
+    out6 = tmp / "symbols-large.json"
+    t0 = time.time()
+    r = subprocess.run([sys.executable, str(SYMBOLIZE), str(slow_perf), str(big),
+                        str(out6)], capture_output=True, text=True, timeout=15)
+    elapsed = time.time() - t0
+    largedoc = json.loads(out6.read_text()) if out6.is_file() else {}
+    check("large perf.data skips heavy expansion",
+          r.returncode == 0 and elapsed < 5
+          and "srcline-skipped" in (largedoc.get("unknowns") or [])
+          and "callers-skipped" in (largedoc.get("unknowns") or []),
+          "elapsed=%.2s %s" % (elapsed, json.dumps(largedoc.get("unknowns"))))
 
     shutil_rmtree(tmp)
     return fail

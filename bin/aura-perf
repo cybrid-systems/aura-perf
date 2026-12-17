@@ -84,8 +84,12 @@ aura-perf - an optimization runtime for agents
              also calls bus:keep / bus:rollback (attach-only)
   diagnose   one command from target to bottleneck + location + class +
              hypotheses with edit sites and verify commands (#47)
-             aura-perf diagnose [--seconds N] [--out DIR] [--json] -- CMD
-             aura-perf diagnose --pid PID [--seconds N] [--json]
+             aura-perf diagnose [--seconds N] [--out DIR] [--json] [--budget S]
+                                 [--quick] [--no-callgraph] [--rate N]
+                                 [-h|--help] -- CMD
+             aura-perf diagnose --pid PID [--seconds N] [--out DIR] [--json]
+                                 [--budget S] [--quick] [--no-callgraph]
+                                 [--rate N] [-h|--help]
   fix        closed loop for an Aura target, no handwritten spec (#54):
              generate spec, trial, gate, KEEP/ROLLBACK until intend met
              aura-perf fix --target FILE.aura --cmd 'aura FILE.aura' [--json]
@@ -106,15 +110,23 @@ aura-perf - an optimization runtime for agents
              aura-perf campaign-summary out/campaign [--json] [--top N]
   query      CCT queries over one profile/evidence JSON (#53)
              aura-perf query FILE.json --hot N | --subtree NODE | --callers SYM
+                        [--class C] [--json] [-h|--help]
   eval       run the one-sentence scenario regression set (#57)
              aura-perf eval [--json] [--only NAME]
   doctor     which evidence sources this machine can give, what is missing,
-             and the exact install / permission command.  --install runs the
-             missing package groups after a sudo -n precheck (never a prompt); --strict
-             exits 4 unless the PMU tier is ready.
+             and the exact install / permission command.
+             aura-perf doctor [--json] [--install] [--strict] [--install-strict]
+                              [-h|--help]
+             --install runs the missing package groups after a sudo -n
+             precheck (never a prompt); --strict exits 4 unless the PMU
+             tier is ready. --json includes symbolization capabilities.
   profile    native perf profile of ANY process; needs no Aura and no LLM
-             aura-perf profile --pid PID [--seconds N] [--out DIR]
-             aura-perf profile --seconds N -- COMMAND [ARGS...]
+             aura-perf profile --pid PID [--seconds N] [-s N] [--out DIR]
+                                 [--json] [--text] [--quick] [--no-callgraph]
+                                 [--rate N] [-h|--help]
+             aura-perf profile --seconds N [--out DIR] [--json] [--text]
+                                 [--quick] [--no-callgraph] [--rate N]
+                                 [-h|--help] -- COMMAND [ARGS...]
   help       this text
   install    install the pinned Aura nightly if needed, then link this
              command into ~/.local/bin (or $PREFIX/bin)
@@ -148,6 +160,27 @@ catalog, and it calls (perf:autotune spec). It requires the runtime as
 the run, and the worker is at $AURA_PERF_WORKER.
 EOF
 }
+
+doctor_usage() {
+  cat <<'EOF'
+usage: aura-perf doctor [--json] [--install] [--strict] [--install-strict]
+                        [-h|--help]
+
+Report which evidence sources this machine can give and what is missing,
+with the exact install / permission command.
+
+Options:
+  --json             print one JSON envelope on stdout; includes
+                     symbolization {srcline, addr2line, llvm_symbolizer,
+                     nm, unresolved_dsos}
+  --install          install missing package groups after a sudo -n
+                     precheck (never prompts)
+  --strict           exit 4 unless the PMU tier is ready (full)
+  --install-strict   combine --install and --strict
+  -h, --help         show this help
+EOF
+}
+
 
 # ── find aura ────────────────────────────────────────────────────────
 aura_bin() {
@@ -249,6 +282,15 @@ if [ "$cmd" = "autotune" ] || [ "$cmd" = "run" ]; then
 fi
 
 case "$cmd" in
+  doctor)
+    for a in "$@"; do
+      case "$a" in
+        -h|--help) doctor_usage; exit 0 ;;
+        --install|--strict|--install-strict|--json) ;;
+        *) echo "aura-perf doctor: unknown flag $a" >&2; doctor_usage >&2; exit 2 ;;
+      esac
+    done
+    ;;
   help|-h|--help)
     usage
     exit 0

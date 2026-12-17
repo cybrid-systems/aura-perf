@@ -259,12 +259,37 @@ def main():
     ok_json = False
     try:
         doc = json.loads(rj.stdout)
+        sym = doc.get("symbolization") or {}
         ok_json = (doc.get("schema_version") == 1 and doc.get("kind") == "perf-doctor"
                    and doc.get("profile_mode") == "none"
-                   and doc.get("environment", {}).get("degraded") is True)
+                   and doc.get("environment", {}).get("degraded") is True
+                   and isinstance(sym.get("srcline"), bool)
+                   and isinstance(sym.get("addr2line"), bool)
+                   and "unresolved_dsos" in sym)
     except Exception:
         pass
     check("doctor --json is one envelope with the probe", ok_json, rj.stdout + rj.stderr)
+    rjs = run(dict(env_nog, AURA_PERF_DOCTOR_SRCLINE="1",
+                   AURA_PERF_DOCTOR_ADDR2LINE="/bin/true",
+                   AURA_PERF_DOCTOR_NM="/bin/true"), args=("--json",))
+    try:
+        symdoc = json.loads(rjs.stdout)
+        sym = symdoc.get("symbolization") or {}
+        sym_ok = (sym.get("srcline") is True and sym.get("addr2line") is True
+                  and sym.get("nm") is True and sym.get("llvm_symbolizer") is False)
+    except Exception:
+        sym_ok = False
+    check("doctor --json reports symbolization capabilities",
+          sym_ok, rjs.stdout + rjs.stderr)
+    # A perf whose report help does not mention srcline reports it false.
+    rjf = run(dict(env_nog, AURA_PERF_DOCTOR_SRCLINE="0"), args=("--json",))
+    try:
+        symf = (json.loads(rjf.stdout).get("symbolization") or {})
+        srcline_false = symf.get("srcline") is False
+    except Exception:
+        srcline_false = False
+    check("doctor --json says srcline=false when unsupported",
+          srcline_false, rjf.stdout + rjf.stderr)
     shutil.rmtree(tmp, ignore_errors=True)
     return fail
 

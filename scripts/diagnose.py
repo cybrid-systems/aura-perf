@@ -12,6 +12,7 @@ classify (Aura rules, #49) -> hypothesize (#50) -> one JSON envelope
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -159,30 +160,197 @@ def collect_spe(cmd, pid, seconds, outp, budget, t0):
     return doc
 
 
+USAGE = """usage: aura-perf diagnose [options] -- COMMAND [ARGS...]
+       aura-perf diagnose --pid PID [options]
+
+One command from target to bottleneck + location + class + hypotheses.
+
+Options:
+  --seconds N        sampling window in seconds (default 8)
+  --out DIR          output directory (default out)
+  --pid PID          attach to a running process instead of launching
+  --json             print one JSON envelope on stdout
+  --budget S         overall diagnosis budget in seconds (default 60)
+  --quick            fast mode: skip heavy srcline/call-graph expansion
+  --no-callgraph     record/symbolize without call-graph caller expansion
+  --rate RATE        perf sampling frequency in Hz (default 999)
+  -h, --help         show this help
+
+Use `--` before the target command and its arguments.
+Exit codes: 0 ok; 1 workload failed but data captured; 2 usage;
+3 tool/permission unavailable.
+"""
+
+
+def usage_error(message):
+    print(f"diagnose: {message}", file=sys.stderr)
+    print(USAGE, file=sys.stderr, end="")
+    return 2
+
+
+def parse_positive_int(flag, raw):
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _read_json_file(path):
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else None
+    except Exception:
+        return None
+
+
+def _parse_profile_txt(text):
+    """Rows from profile.txt's Top self symbols section (fallback)."""
+    rows = []
+    in_top = False
+    for line in text.splitlines():
+        if line.startswith("Top self symbols"):
+            in_top = True
+            continue
+        if line.startswith("DSO summary"):
+            break
+        if not in_top or line.lstrip().startswith("#"):
+            continue
+        m = re.match(r"\s*([0-9.]+)%\s+(.*)$", line)
+        if not m:
+            continue
+        rest = m.group(2).strip()
+        parts = [p.strip() for p in re.split(r"\s{2,}", rest) if p.strip()]
+        sym = parts[0] if parts else rest
+        sym = re.sub(r"^\[[^\]]+\]\s*", "", sym).strip()
+        if not sym:
+            continue
+        rows.append({"overhead_pct": float(m.group(1)), "dso": None,
+                     "symbol": sym, "symbol_short": sym.split("(")[0],
+                     "addr": None, "file": None, "line": None, "offset": None,
+                     "source": None, "inlined_into": [], "callers": []})
+        if len(rows) >= 30:
+            break
+    return rows
+
+
+def _probe_environment(outp):
+    probe = _read_json_file(Path(outp) / "probe.json") or {}
+    return {"perf": probe.get("perf"),
+            "profile_mode": probe.get("mode"),
+            "event": probe.get("event"),
+            "requested_event": probe.get("requested_event"),
+            "callgraph": probe.get("callgraph"),
+            "degraded": probe.get("degraded", True),
+            "degrade_reason": probe.get("reason") or None,
+            "paranoid": probe.get("paranoid")}
+
+
+def recover_profile(outp, rc):
+    """Build/use a minimal profile.json from artifacts after a failed profile.
+
+    Returns the profile document, or None when no evidence exists on disk.
+    Never reports no-samples or a missing artifacts.profile path when a
+    profile.txt / symbols.json / perf.data was already written (#65).
+    """
+    outp = Path(outp)
+    prof_path = outp / "profile.json"
+    report_path = outp / "profile.txt"
+    sym_path = outp / "symbols.json"
+    data_path = outp / "perf.data"
+    existing = _read_json_file(prof_path) if prof_path.is_file() else None
+    has_report = report_path.is_file()
+    has_data = data_path.is_file() and data_path.stat().st_size > 0
+    has_sym_file = sym_path.is_file()
+
+    if existing and existing.get("top"):
+        if rc == 124:
+            unk = list(existing.get("unknowns") or [])
+            if "profile-timeout" not in unk:
+                unk.append("profile-timeout")
+            existing["unknowns"] = sorted(set(unk))
+            prof_path.write_text(json.dumps(existing, indent=2, ensure_ascii=False) + "\n")
+        return existing
+
+    if not (has_report or has_sym_file or has_data):
+        return None
+
+    sym = _read_json_file(sym_path) if has_sym_file else None
+    rows = list((sym or {}).get("rows") or [])
+    unknowns = list((sym or {}).get("unknowns") or [])
+    plt = list((sym or {}).get("plt_calls") or [])
+    if not rows and has_report:
+        rows = _parse_profile_txt(report_path.read_text(encoding="utf-8", errors="replace"))
+    if rc == 124:
+        unknowns.append("profile-timeout")
+    else:
+        unknowns.append("profile-fallback")
+    if not rows:
+        unknowns.append("no-symbols" if has_data else "no-samples")
+
+    env = (existing or {}).get("environment") or _probe_environment(outp)
+    artifacts = {"profile": str(prof_path)}
+    for key, path in (("report", report_path), ("symbols", sym_path),
+                      ("data", data_path)):
+        if path.is_file():
+            artifacts[key] = str(path)
+    doc = envelope("native-profile", ok=True, exit_reason="ok",
+                   artifacts=artifacts, environment=env,
+                   top=rows[:60], unknowns=sorted(set(unknowns)),
+                   plt_calls=plt, recovered=True)
+    prof_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+    return doc
+
+
 def main():
     args = sys.argv[1:]
     seconds, out, pid, as_json, budget = 8, "out", None, False, 60
+    quick = False
+    no_callgraph = False
+    rate = None
     cmd = []
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "--seconds":
-            seconds = int(args[i + 1]); i += 2
-        elif a == "--out":
-            out = args[i + 1]; i += 2
-        elif a == "--pid":
-            pid = args[i + 1]; i += 2
-        elif a == "--budget":
-            budget = int(args[i + 1]); i += 2
+        if a in ("-h", "--help"):
+            print(USAGE, end="")
+            return 0
+        if a in ("--seconds", "--out", "--pid", "--budget", "--rate"):
+            if i + 1 >= len(args) or (args[i + 1].startswith("-") and a != "--out"):
+                return usage_error(f"{a} needs a value")
+            value = args[i + 1]
+            if a == "--seconds":
+                parsed = parse_positive_int(a, value)
+                if parsed is None:
+                    return usage_error("--seconds must be a positive integer")
+                seconds = parsed
+            elif a == "--out":
+                out = value
+            elif a == "--pid":
+                pid = value
+            elif a == "--budget":
+                parsed = parse_positive_int(a, value)
+                if parsed is None:
+                    return usage_error("--budget must be a positive integer")
+                budget = parsed
+            elif a == "--rate":
+                parsed = parse_positive_int(a, value)
+                if parsed is None:
+                    return usage_error("--rate must be a positive integer")
+                rate = parsed
+            i += 2
         elif a == "--json":
             as_json = True; i += 1
+        elif a == "--quick":
+            quick = True; i += 1
+        elif a == "--no-callgraph":
+            no_callgraph = True; i += 1
         elif a == "--":
             cmd = args[i + 1:]; break
         else:
-            print(f"diagnose: unknown flag {a}", file=sys.stderr); return 2
+            return usage_error(f"unknown flag {a}")
     if not cmd and not pid:
-        print("diagnose: give --pid PID or -- COMMAND", file=sys.stderr)
-        return 2
+        return usage_error("give --pid PID or -- COMMAND")
 
     t0 = time.time()
     outp = Path(out)
@@ -191,6 +359,12 @@ def main():
     # 1. profile with the degrade chain
     pargs = [str(ROOT / "bin" / "aura-perf"), "profile", "--seconds", str(seconds),
              "--out", str(outp), "--json"]
+    if quick:
+        pargs.append("--quick")
+    if no_callgraph:
+        pargs.append("--no-callgraph")
+    if rate is not None:
+        pargs += ["--rate", str(rate)]
     if pid:
         pargs += ["--pid", pid]
     else:
@@ -201,13 +375,35 @@ def main():
     except Exception:
         profile = {}
     if rc not in (0, 1) or not profile.get("top"):
-        doc = envelope("diagnosis", ok=False,
-                       exit_reason=profile.get("exit_reason", "profile-failed"),
-                       artifacts={"profile": str(outp / "profile.json")},
-                       unknowns=["no-samples"],
-                       fix=profile.get("fix", "aura-perf doctor --json"))
-        print(json.dumps(doc, indent=2))
-        return 3
+        recovered = recover_profile(outp, rc)
+        if recovered is not None:
+            profile = recovered
+        else:
+            reason = profile.get("exit_reason") or (
+                "profile-timeout" if rc == 124 else "profile-failed")
+            unknowns = list(profile.get("unknowns") or [])
+            if rc == 124 and "profile-timeout" not in unknowns:
+                unknowns.append("profile-timeout")
+            if not unknowns:
+                unknowns.append("no-samples")
+            artifacts = {}
+            for key, name in (("profile", "profile.json"),
+                              ("report", "profile.txt"),
+                              ("symbols", "symbols.json"),
+                              ("data", "perf.data")):
+                path = outp / name
+                if path.is_file() and (name != "profile.json" or path.stat().st_size > 0):
+                    artifacts[key] = str(path)
+            doc = envelope("diagnosis", ok=False, exit_reason=reason,
+                           artifacts=artifacts,
+                           unknowns=sorted(set(unknowns)),
+                           fix=profile.get("fix", "aura-perf doctor --json"))
+            print(json.dumps(doc, indent=2))
+            return 3
+
+    prof_path = outp / "profile.json"
+    if not prof_path.is_file():
+        prof_path.write_text(json.dumps(profile, indent=2, ensure_ascii=False) + "\n")
 
     rows = profile.get("top", [])
     plt = profile.get("plt_calls", [])
@@ -338,8 +534,12 @@ def main():
     evidence = {"top": rows[:12],
                 "degraded": profile.get("environment", {}).get("degraded", True)}
     artifacts = {"profile": str(outp / "profile.json"),
-                 "symbols": str(outp / "symbols.json"),
                  "diagnosis": str(outp / "diagnosis.json")}
+    for key, name in (("symbols", "symbols.json"), ("report", "profile.txt"),
+                      ("data", "perf.data")):
+        path = outp / name
+        if path.is_file():
+            artifacts[key] = str(path)
     if spe is not None:
         evidence["spe"] = spe
         artifacts.update(spe.get("artifacts", {}))

@@ -28,11 +28,23 @@ need_out() {
   name=$1
   want=$2
   file=$3
-  if grep -qF "$want" "$file"; then
+  if grep -qF -- "$want" "$file"; then
     printf 'ok %s contains %s\n' "$name" "$want"
   else
     printf 'FAIL %s missing %s\n' "$name" "$want" >&2
     cat "$file" >&2 || true
+    fail=1
+  fi
+}
+
+need_err() {
+  name=$1
+  want=$2
+  if grep -qF -- "$want" /tmp/aura-perf-exit-err; then
+    printf 'ok %s stderr contains %s\n' "$name" "$want"
+  else
+    printf 'FAIL %s stderr missing %s\n' "$name" "$want" >&2
+    cat /tmp/aura-perf-exit-err >&2 || true
     fail=1
   fi
 }
@@ -63,7 +75,44 @@ need_out cmd-help-usage "aura-perf [verb]" /tmp/aura-perf-exit-out
 check cmd-unknown 1 sh bin/aura-perf not-a-verb
 check cmd-profile-help 0 sh bin/aura-perf profile --help
 need_out cmd-profile-help "Native profiling" /tmp/aura-perf-exit-out
+need_out cmd-profile-help-quick "--quick" /tmp/aura-perf-exit-out
+need_out cmd-profile-help-rate "--rate" /tmp/aura-perf-exit-out
 check cmd-profile-help-no-aura 0 env -u AURA_BIN PATH=/bin:/usr/bin sh "$PWD/bin/aura-perf" profile --help
+
+# aura-perf#67: subcommand help is discoverable and complete, and unknown
+# flags print the usage summary to stderr.
+check cmd-diagnose-help 0 sh bin/aura-perf diagnose --help
+need_out cmd-diagnose-help "usage: aura-perf diagnose" /tmp/aura-perf-exit-out
+need_out cmd-diagnose-help-seconds "--seconds" /tmp/aura-perf-exit-out
+need_out cmd-diagnose-help-out "--out" /tmp/aura-perf-exit-out
+need_out cmd-diagnose-help-pid "--pid" /tmp/aura-perf-exit-out
+need_out cmd-diagnose-help-json "--json" /tmp/aura-perf-exit-out
+need_out cmd-diagnose-help-budget "--budget" /tmp/aura-perf-exit-out
+need_out cmd-diagnose-help-quick "--quick" /tmp/aura-perf-exit-out
+need_out cmd-diagnose-help-rate "--rate" /tmp/aura-perf-exit-out
+check cmd-diagnose-h 0 sh bin/aura-perf diagnose -h
+need_out cmd-diagnose-h "usage: aura-perf diagnose" /tmp/aura-perf-exit-out
+check cmd-diagnose-bogus 2 sh bin/aura-perf diagnose --bogus
+need_err cmd-diagnose-bogus "usage: aura-perf diagnose"
+need_err cmd-diagnose-bogus-flags "--budget"
+check cmd-profile-bogus 2 sh bin/aura-perf profile --bogus
+need_err cmd-profile-bogus "usage: aura-perf profile"
+need_err cmd-profile-bogus-flags "--quick"
+check cmd-doctor-help 0 sh bin/aura-perf doctor --help
+need_out cmd-doctor-help "--json" /tmp/aura-perf-exit-out
+need_out cmd-doctor-help-install "--install" /tmp/aura-perf-exit-out
+check cmd-doctor-help-no-aura 0 env -u AURA_BIN PATH=/bin:/usr/bin sh "$PWD/bin/aura-perf" doctor --help
+check cmd-query-help 0 sh bin/aura-perf query --help
+need_out cmd-query-help "--hot" /tmp/aura-perf-exit-out
+need_out cmd-query-help-callers "--callers" /tmp/aura-perf-exit-out
+need_out cmd-query-help-json "--json" /tmp/aura-perf-exit-out
+# Top-level help lists the same diagnose/profile flags.
+check cmd-top-help-flags 0 sh bin/aura-perf help
+need_out cmd-top-help-budget "--budget" /tmp/aura-perf-exit-out
+need_out cmd-top-help-pid "--pid" /tmp/aura-perf-exit-out
+need_out cmd-top-help-quick "--quick" /tmp/aura-perf-exit-out
+need_out cmd-top-help-rate "--rate" /tmp/aura-perf-exit-out
+need_out cmd-top-help-nocg "--no-callgraph" /tmp/aura-perf-exit-out
 check cmd-from-elsewhere 0 sh -c "cd / && '$PWD/bin/aura-perf' help"
 check cmd-sysinfo-from-elsewhere 0 sh -c "cd / && '$PWD/bin/aura-perf' sysinfo"
 # help must not need the aura binary

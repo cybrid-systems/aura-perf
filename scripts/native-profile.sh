@@ -2,13 +2,22 @@
 # Native profiling for any process, not just Aura targets.
 #
 #   aura-perf profile --pid PID [--seconds N] [--out DIR] [--json]
-#   aura-perf profile [--seconds N] [--out DIR] [--json] -- COMMAND [ARGS...]
+#                     [--quick] [--no-callgraph] [--rate RATE]
+#   aura-perf profile [--seconds N] [--out DIR] [--json]
+#                     [--quick] [--no-callgraph] [--rate RATE]
+#                     -- COMMAND [ARGS...]
 #
 # Probes perf first (scripts/perf-probe.sh, shared with doctor) and
 # samples with the strongest mode this machine allows: call-graph
 # dwarf -> fp -> g -> none, event cycles -> cpu-clock (aura-perf#42).
 # The chosen mode, degradation and reason are in profile.json; nothing
 # is pretended. No Aura binary, no workspace, no LLM.
+#
+# The minimal profile.json is written from the fast dso/symbol report
+# before the optional srcline and call-graph expansions; those heavy
+# passes are bounded, skipped for large data or --quick/#65, and their
+# absence is recorded in unknowns. --no-callgraph records no call-graph
+# and skips caller expansion; --rate sets perf's sampling frequency.
 #
 # Exit codes: 0 ok; 1 workload failed but data captured; 2 usage;
 # 3 perf unavailable/permission (fix command included).
@@ -19,17 +28,59 @@ seconds=10
 pid=""
 out="out"
 json=0
+quick=0
+no_callgraph=0
+rate=999
+
+usage() {
+  cat <<'EOF'
+usage: aura-perf profile [options] -- COMMAND [ARGS...]
+       aura-perf profile --pid PID [options]
+Native profiling for any process, not just Aura targets.
+
+  aura-perf profile --pid PID [--seconds N] [--out DIR] [--json]
+                    [--quick] [--no-callgraph] [--rate RATE]
+  aura-perf profile [--seconds N] [--out DIR] [--json]
+                    [--quick] [--no-callgraph] [--rate RATE]
+                    -- COMMAND [ARGS...]
+
+Options:
+  --pid PID            attach to this running process
+  --seconds N, -s N    sampling window in seconds (default 10)
+  --out DIR            output directory (default out)
+  --json               print one JSON envelope on stdout
+  --text               print the readable summary (default)
+  --quick              fast mode: sample and symbol without the heavy
+                       srcline / call-graph expansions
+  --no-callgraph       record without a call-graph and skip caller expansion
+  --rate RATE          perf sampling frequency in Hz (default 999)
+  -h, --help           show this help
+
+Outputs: profile.txt, profile.json, perf.data, symbols.json, probe.json.
+The minimal profile.json is written before the optional slow symbolization
+passes, so a timeout never loses the samples (aura-perf#65).
+EOF
+}
+
+usage_error() {
+  echo "aura-perf profile: $1" >&2
+  usage >&2
+  exit 2
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --pid) pid=${2:-}; shift 2 ;;
-    --seconds|-s) seconds=${2:-}; shift 2 ;;
-    --out) out=${2:-}; shift 2 ;;
+    --pid) [ $# -ge 2 ] || usage_error "--pid needs a value"; pid=$2; shift 2 ;;
+    --seconds|-s) [ $# -ge 2 ] || usage_error "--seconds needs a value"; seconds=$2; shift 2 ;;
+    --out) [ $# -ge 2 ] || usage_error "--out needs a value"; out=$2; shift 2 ;;
+    --rate) [ $# -ge 2 ] || usage_error "--rate needs a value"; rate=$2; shift 2 ;;
     --json) json=1; shift ;;
     --text) json=0; shift ;;
+    --quick) quick=1; shift ;;
+    --no-callgraph) no_callgraph=1; shift ;;
     --) shift; break ;;
-    -h|--help)
-      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
-      exit 0 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) usage_error "unknown flag $1" ;;
     *) break ;;
   esac
 done
@@ -54,6 +105,8 @@ print(json.dumps(doc, indent=2))
 
 case "$seconds" in ''|*[!0-9]*) die 2 usage "--seconds must be a positive integer" ;; esac
 [ "$seconds" -gt 0 ] || die 2 usage "--seconds must be positive"
+case "$rate" in ''|*[!0-9]*) usage_error "--rate must be a positive integer" ;; esac
+[ "$rate" -gt 0 ] || usage_error "--rate must be positive"
 
 # ── probe: the strongest sampling mode this machine allows ─────────
 probe=$(sh "$here/perf-probe.sh" "${PERF_BIN:-}" 2>/dev/null || true)
@@ -73,20 +126,36 @@ event=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.
 cgflags=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("cgflags",""))')
 degraded=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("degraded",True)).lower())')
 reason=$(printf '%s' "$probe" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason",""))')
+if [ "$quick" -eq 1 ] || [ "$no_callgraph" -eq 1 ]; then
+  if [ "$mode" != "none" ]; then
+    mode=none
+    degraded=true
+    [ -n "$reason" ] || reason=no-callgraph
+  fi
+  cgflags=""
+fi
 say "profile-mode=$mode event=$event degraded=$degraded"
 
 data="$out/perf.data"
 report="$out/profile.txt"
-rm -f "$data"
+rm -f "$data" "$out/profile.json" "$out/symbols.json"
 workload_exit=""
 wall_ms=""
+pid_exe=""
+pid_cmd0=""
+if [ -n "$pid" ]; then
+  [ -r "/proc/$pid" ] || die 2 usage "no such pid: $pid"
+  command_line=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+  pid_cmd0=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | sed -n '1p' || true)
+  if [ -r "/proc/$pid/exe" ]; then
+    pid_exe=$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)
+  fi
+fi
 
 # ── collect with the probed mode ────────────────────────────────────
 # shellcheck disable=SC2086
 if [ -n "$pid" ]; then
-  [ -r "/proc/$pid" ] || die 2 usage "no such pid: $pid"
-  command_line=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
-  if ! "$perf" record -F 999 $cgflags -e "$event" -p "$pid" -o "$data" -- sleep "$seconds" >"$out/perf-record.log" 2>&1; then
+  if ! "$perf" record -F "$rate" $cgflags -e "$event" -p "$pid" -o "$data" -- sleep "$seconds" >"$out/perf-record.log" 2>&1; then
     tail -20 "$out/perf-record.log" >&2 || true
     die 3 record-failed "perf record failed" "aura-perf doctor"
   fi
@@ -98,7 +167,7 @@ else
   # rides the report as workload_exit. 124 is timeout's own code.
   rc=0
   t0=$(date +%s%N)
-  timeout "$seconds" "$perf" record -F 999 $cgflags -e "$event" -o "$data" -- "$@" >"$out/perf-record.log" 2>&1 || rc=$?
+  timeout "$seconds" "$perf" record -F "$rate" $cgflags -e "$event" -o "$data" -- "$@" >"$out/perf-record.log" 2>&1 || rc=$?
   t1=$(date +%s%N)
   wall_ms=$(( (t1 - t0) / 1000000 ))
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
@@ -148,11 +217,11 @@ fi
   fi
   printf 'data: %s\n' "$data"
   printf '\nTop self symbols (perf report, no children):\n'
-  "$perf" report --stdio -i "$data" -g none --no-children --sort symbol --percent-limit 0.5 2>/dev/null |
+  timeout 8 "$perf" report --stdio -i "$data" -g none --no-children --sort symbol --percent-limit 0.5 2>/dev/null |
     awk 'BEGIN{print "# overhead  symbol"} /^[[:space:]]*[0-9.]+%/ {print}' |
     head -30
   printf '\nDSO summary:\n'
-  "$perf" report --stdio -i "$data" -g none --no-children --sort dso --percent-limit 0.5 2>/dev/null |
+  timeout 8 "$perf" report --stdio -i "$data" -g none --no-children --sort dso --percent-limit 0.5 2>/dev/null |
     awk 'BEGIN{print "# overhead  dso"} /^[[:space:]]*[0-9.]+%/ {print}' |
     head -20
   if [ -s "$counters" ]; then
@@ -161,36 +230,58 @@ fi
   fi
 } > "$report"
 
-# ── symbolize: dso/symbol/addr/file:line/inline (aura-perf#48) ───────
+# ── target executable for addr2line symbolization (#66) ─────────────
 exe=""
-if [ -z "$pid" ] && [ $# -gt 0 ]; then
+if [ -n "$pid" ]; then
+  exe=$pid_exe
+  if [ -z "$exe" ] && [ -n "$pid_cmd0" ]; then
+    case "$pid_cmd0" in
+      /*) [ -x "$pid_cmd0" ] && exe=$pid_cmd0 ;;
+      *) p=$(command -v "$pid_cmd0" 2>/dev/null || true); [ -n "$p" ] && [ -x "$p" ] && exe=$p ;;
+    esac
+  fi
+elif [ $# -gt 0 ]; then
   case "$1" in
     /*) if [ -x "$1" ]; then exe=$1; fi ;;
+    */*) if [ -x "$1" ]; then exe=$(cd "$(dirname "$1")" 2>/dev/null && pwd)/$(basename "$1"); fi ;;
     *) p=$(command -v "$1" 2>/dev/null || true)
        if [ -n "$p" ] && [ -x "$p" ]; then exe=$p; fi ;;
   esac
 fi
+
 symjson="$out/symbols.json"
-python3 "$here/symbolize.py" "$perf" "$data" "$symjson" ${exe:+--exe "$exe"} >/dev/null 2>&1 || \
-  printf '{"rows":[],"unknowns":["symbolize-failed"],"plt_calls":[]}\n' > "$symjson"
+
+run_symbolize() {
+  dest=$1
+  shift
+  if [ -n "$exe" ]; then
+    python3 "$here/symbolize.py" "$perf" "$data" "$dest" --exe "$exe" "$@"
+  else
+    python3 "$here/symbolize.py" "$perf" "$data" "$dest" "$@"
+  fi
+}
 
 # ── one machine-readable envelope (aura-perf#46) ────────────────────
+write_profile() {
 python3 - "$out/profile.json" "$report" "$data" "${pid:-}" "$seconds" "$command_line" \
     "$workload_exit" "$out/probe.json" "$symjson" "$here" "$wall_ms" \
-    "$event" "$degraded" "$reason" <<'PY'
-import json, sys
+    "$event" "$degraded" "$reason" "$mode" "$quick" "$rate" <<'PY'
+import json, re, sys
 from pathlib import Path
 dest, report, data, pid, seconds, cmd, wexit, probef, symf, here, wall = sys.argv[1:12]
-event, degraded, reason = sys.argv[12:15]
+event, degraded, reason, mode, quick, rate = sys.argv[12:18]
 sys.path.insert(0, here)
 from aura_perf_json import envelope
 probe = json.loads(Path(probef).read_text())
 sym = json.loads(Path(symf).read_text())
 top = sym.get("rows") or []
 if not top:  # symbolizer gave nothing: keep the plain symbol table
-    import re
     for line in open(report, encoding="utf-8", errors="replace"):
+        if line.startswith("DSO summary"):
+            break
         m = re.match(r"\s*([0-9.]+)%\s+(?:\[[^\]]+\]\s+)?(.*?)\s{2,}.*$", line)
+        if not m:
+            m = re.match(r"\s*([0-9.]+)%\s+(?:\[[^\]]+\]\s+)?(\S+)\s*$", line)
         if m:
             top.append({"overhead_pct": float(m.group(1)), "symbol": m.group(2).strip()})
             if len(top) >= 20:
@@ -198,15 +289,16 @@ if not top:  # symbolizer gave nothing: keep the plain symbol table
 ok = wexit == ""
 doc = envelope("native-profile", ok=ok,
                exit_reason="ok" if ok else "workload-exit",
-               artifacts={"report": report, "data": data, "probe": probef,
-                          "symbols": symf},
+               artifacts={"profile": dest, "report": report, "data": data,
+                          "probe": probef, "symbols": symf},
                pid=pid or None, seconds=int(seconds), command=cmd,
                workload_exit=int(wexit) if wexit else None,
                wall_ms=int(wall) if wall else None,
-               environment={"perf": probe.get("perf"), "profile_mode": probe.get("mode"),
+               quick=quick == "1", rate=int(rate),
+               environment={"perf": probe.get("perf"), "profile_mode": mode or probe.get("mode"),
                             "event": event or probe.get("event"),
                             "requested_event": probe.get("requested_event"),
-                            "callgraph": probe.get("callgraph"),
+                            "callgraph": mode if mode else probe.get("callgraph"),
                             "degraded": degraded == "true",
                             "degrade_reason": reason or None,
                             "paranoid": probe.get("paranoid")},
@@ -214,6 +306,26 @@ doc = envelope("native-profile", ok=ok,
                plt_calls=sym.get("plt_calls", []))
 Path(dest).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
 PY
+}
+
+# ── phase 1: fast minimal profile.json (aura-perf#65) ───────────────
+if ! run_symbolize "$symjson" --quick >/dev/null 2>&1; then
+  printf '{"rows":[],"unknowns":["symbolize-failed"],"plt_calls":[]}\n' > "$symjson"
+fi
+write_profile
+
+# ── phase 2: best-effort srcline/callers, bounded and replaceable ───
+if [ "$quick" -eq 0 ]; then
+  if [ "$no_callgraph" -eq 1 ]; then
+    if run_symbolize "$symjson" --no-callgraph >/dev/null 2>&1; then
+      write_profile
+    fi
+  else
+    if run_symbolize "$symjson" >/dev/null 2>&1; then
+      write_profile
+    fi
+  fi
+fi
 
 if [ "$json" -eq 1 ]; then
   cat "$out/profile.json"

@@ -211,7 +211,7 @@ to reports or `out/`.
 | `BPFTRACE_BIN` | bpftrace binary for `offcpu`; auto-detected |
 | `CACHESTAT_BIN` | bcc cachestat binary; auto-detected |
 | `RUNQLAT_BIN` / `BIOLATENCY_BIN` | bcc histogram binaries; auto-detected |
-| `AURA_PERF_SPE_EVENT` | SPE event name; default `arm_spe_0/` from `perf list` |
+| `AURA_PERF_SPE_EVENT` | SPE event name; default `arm_spe_0//` from `perf list` (an odd trailing `/` is closed to `//`) |
 | `AURA_PERF_SPE_PERIOD` | SPE `-c` sampling interval (default 1000) |
 | `AURA_PERF_DOCTOR_GROUPS` | groups `doctor --install` may install (default: non-optional) |
 | `AURA_PERF_DIR` | `~/.local/share/aura-perf` for the curl installer |

@@ -69,7 +69,26 @@ if [ -z "$spe_name" ] && [ ! -r /sys/bus/event_source/devices/arm_spe_0/type ]; 
   exit 3
 fi
 spe_name=${spe_name:-arm_spe_0}
-event=${AURA_PERF_SPE_EVENT:-$spe_name/}
+
+# perf's PMU event syntax is PMU/opts/: the two slashes must pair.
+# `perf list` prints "arm_spe_0/" for a PMU without format options, and
+# that bare trailing slash is a parser error in `perf record -e`.
+# Balance it: no slash -> //, odd count -> add one, even -> keep.
+normalise_spe_event() {
+  e=$1
+  case $e in
+    */*)
+      n=$(printf '%s' "$e" | tr -cd '/' | wc -c | tr -d ' ')
+      if [ $((n % 2)) -ne 0 ]; then
+        e="$e/"
+      fi
+      ;;
+    *) e="$e//" ;;
+  esac
+  printf '%s\n' "$e"
+}
+
+event=$(normalise_spe_event "${AURA_PERF_SPE_EVENT:-$spe_name}")
 period=${AURA_PERF_SPE_PERIOD:-1000}
 
 outdir=${AURA_PERF_OUT:-out}

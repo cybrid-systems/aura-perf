@@ -532,7 +532,7 @@ spesym [.] cold_store samples=300 overhead-pct=40 weight=200
 ```
 
 - **两种入口。** `aura-perf spe --file spe.txt` 只解析已有报告；
-  `aura-perf spe -- COMMAND [ARGS...]` 用 `perf record -e arm_spe_0/`
+  `aura-perf spe -- COMMAND [ARGS...]` 用 `perf record -e arm_spe_0//`
   采集命令，再跑
   `perf report --stdio --itrace=i1i -s symbol -F overhead,sample,weight1 -t '|'`。
 - **`--itrace=i1i` 是去重条件。** 默认的 `perf report` 按 load / store /
@@ -556,7 +556,8 @@ spesym [.] cold_store samples=300 overhead-pct=40 weight=200
   `sysinfo` 的 `spe` / `spe-why` / `spe-fix` 给出同一事实。
 
 `AURA_PERF_SPE_EVENT` 可以覆盖事件名（默认从 `perf list` 取
-`arm_spe_0/`），`AURA_PERF_SPE_PERIOD` 是 `-c` 采样间隔（默认 1000）。
+`arm_spe_0//`；末尾单个 `/` 会补成 `//`），`AURA_PERF_SPE_PERIOD` 是
+`-c` 采样间隔（默认 1000）。
 
 **`diagnose` 的第二意见。** profile 的规则全部不匹配（`class=unknown`）、
 目标是 native、且机器有 SPE 时，`diagnose` 再跑一次 `spe`，把符号级的

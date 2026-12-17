@@ -182,7 +182,7 @@ def main():
     r = run(dict(env_full, AURA_PERF_DOCTOR_SPE="1"))
     check("a registered SPE PMU is wired",
           "source spe state=ok" in r.stdout
-          and 'via="perf record -e arm_spe_0" wired=yes' in r.stdout, r.stdout)
+          and 'via="perf record -e arm_spe_0//" wired=yes' in r.stdout, r.stdout)
     r_strict = run(env_full, args=("--strict",))
     check("strict is 0 when the pmu is ready", r_strict.returncode == 0,
           f"rc={r_strict.returncode}")

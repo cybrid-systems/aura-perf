@@ -405,7 +405,7 @@
             "why" (if (string=? events "restricted") "perf-events restricted" ""))
       (hash "name" "spe"
             "state" (hash-ref spe "state" "missing")
-            "via" "perf record -e arm_spe_0"
+            "via" "perf record -e arm_spe_0//"
             "wired" (if (string=? (hash-ref spe "state" "") "ok") #t #f)
             "why" (hash-ref spe "why" "")
             "fix" (hash-ref spe "fix" ""))
